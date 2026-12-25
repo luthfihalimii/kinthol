@@ -2,29 +2,37 @@ package ethol
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"log/slog"
+	"os"
+	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	classReminderLead  = 15 * time.Minute
-	taskReminderWindow = 24 * time.Hour
-	reminderRetention  = 48 * time.Hour
-	reminderInterval   = 5 * time.Minute
+	reminderRetention = 48 * time.Hour
+	reminderInterval  = 5 * time.Minute
+
+	digestTaskHorizon = 7 * 24 * time.Hour
 )
 
 // ReminderEngine sends proactive class-start and task-deadline notifications.
 type ReminderEngine struct {
-	academic *AcademicManager
-	courses  *CourseManager
-	auth     *AuthManager
-	notifier *TelegramNotifier
-	mu       sync.Mutex
-	sent     map[string]time.Time
-	now      func() time.Time
+	academic     *AcademicManager
+	courses      *CourseManager
+	auth         *AuthManager
+	notifier     *TelegramNotifier
+	mu           sync.Mutex
+	sent         map[string]time.Time
+	now          func() time.Time
+	settingsMu   sync.RWMutex
+	settings     ReminderSettings
+	settingsPath string
+	sentPath     string
+	checkMu      sync.Mutex
 }
 
 func NewReminderEngine(auth *AuthManager, courses *CourseManager, academic *AcademicManager, notifier *TelegramNotifier) *ReminderEngine {
@@ -35,7 +43,59 @@ func NewReminderEngine(auth *AuthManager, courses *CourseManager, academic *Acad
 		notifier: notifier,
 		sent:     make(map[string]time.Time),
 		now:      NowWIB,
+		settings: DefaultReminderSettings(),
 	}
+}
+
+// SetSettingsPath loads persisted reminder settings from path when present.
+func (re *ReminderEngine) SetSettingsPath(path string) {
+	re.settingsMu.Lock()
+	defer re.settingsMu.Unlock()
+	re.mu.Lock()
+	defer re.mu.Unlock()
+	re.settingsPath = path
+	if settings, err := LoadReminderSettings(path); err == nil {
+		re.settings = settings
+	} else if !os.IsNotExist(err) {
+		slog.Warn("Invalid reminder settings", "error", err)
+	}
+	if path == "" {
+		return
+	}
+	re.sentPath = path + ".sent"
+	data, err := os.ReadFile(re.sentPath)
+	if os.IsNotExist(err) {
+		return
+	}
+	var sent map[string]time.Time
+	if err == nil {
+		err = json.Unmarshal(data, &sent)
+	}
+	if err != nil {
+		slog.Warn("Failed to restore reminder history", "error", err)
+	} else if sent != nil {
+		re.sent = sent
+	}
+}
+
+func (re *ReminderEngine) Settings() ReminderSettings {
+	re.settingsMu.RLock()
+	defer re.settingsMu.RUnlock()
+	return re.settings
+}
+
+// UpdateSettings applies mut to the current settings and persists the result.
+func (re *ReminderEngine) UpdateSettings(mut func(*ReminderSettings)) error {
+	re.settingsMu.Lock()
+	defer re.settingsMu.Unlock()
+	snapshot := re.settings
+	mut(&snapshot)
+	snapshot = snapshot.normalized()
+	if err := snapshot.Save(re.settingsPath); err != nil {
+		return err
+	}
+	re.settings = snapshot
+	return nil
 }
 
 func (re *ReminderEngine) Run(ctx context.Context, interval time.Duration) {
@@ -58,10 +118,13 @@ func (re *ReminderEngine) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// CheckOnce sends any due reminders and returns how many were sent. Sent keys
-// are deduplicated in memory; a restart may resend at most one reminder.
+// CheckOnce sends any due reminders and returns how many were sent.
 func (re *ReminderEngine) CheckOnce(ctx context.Context) int {
-	if re.academic == nil || re.courses == nil {
+	if !re.checkMu.TryLock() {
+		return 0
+	}
+	defer re.checkMu.Unlock()
+	if re.academic == nil || re.courses == nil || re.notifier == nil {
 		return 0
 	}
 	if re.auth != nil {
@@ -82,14 +145,129 @@ func (re *ReminderEngine) CheckOnce(ctx context.Context) int {
 		return 0
 	}
 
+	settings := re.Settings()
+	if !settings.Enabled {
+		return 0
+	}
+
 	now := re.now()
-	sent := re.checkClassReminders(ctx, now, tahun, semester, courses)
-	sent += re.checkTaskReminders(ctx, now, courses)
 	re.cleanup(now)
+	sent := 0
+	if settings.ClassReminder {
+		sent += re.checkClassReminders(ctx, now, tahun, semester, courses, time.Duration(settings.ClassLeadMin)*time.Minute)
+	}
+	if settings.TaskReminder {
+		sent += re.checkTaskReminders(ctx, now, courses, time.Duration(settings.TaskWindowHr)*time.Hour)
+	}
+	if settings.Digest {
+		sent += re.maybeWeeklyDigest(ctx, now, tahun, semester, courses, settings)
+	}
 	return sent
 }
 
-func (re *ReminderEngine) checkClassReminders(ctx context.Context, now time.Time, tahun, semester int, courses []Course) int {
+// maybeWeeklyDigest sends a summary once on the configured day, from the
+// configured hour onward.
+func (re *ReminderEngine) maybeWeeklyDigest(ctx context.Context, now time.Time, tahun, semester int, courses []Course, settings ReminderSettings) int {
+	nowWIB := now.In(WIBLocation)
+	if int(nowWIB.Weekday()) != settings.DigestDay || nowWIB.Hour() < settings.DigestHour {
+		return 0
+	}
+	key := "digest:" + TodayDate(nowWIB)
+	if re.wasSent(key) {
+		return 0
+	}
+	text, err := re.buildDigest(ctx, now, tahun, semester, courses)
+	if err != nil {
+		slog.Warn("Weekly digest skipped", "error", err)
+		return 0
+	}
+	if err := re.notifier.SendMessage(ctx, text); err != nil {
+		slog.Warn("Failed to send weekly digest", "error", err)
+		return 0
+	}
+	re.markSent(key, now)
+	return 1
+}
+
+func (re *ReminderEngine) buildDigest(ctx context.Context, now time.Time, tahun, semester int, courses []Course) (string, error) {
+	studentID := 0
+	if re.auth != nil {
+		if user := re.auth.User(); user != nil {
+			studentID = user.Nomor
+		}
+	}
+
+	stats, err := re.academic.getAttendanceStatsAt(ctx, now, tahun, semester, studentID, courses)
+	if err != nil {
+		return "", err
+	}
+
+	var sb strings.Builder
+	sb.WriteString("📊 <b>DIGEST MINGGUAN</b>\n\n")
+	sb.WriteString(fmt.Sprintf("📈 <b>Kehadiran Semester:</b> %.1f%% (%d/%d sesi)\n",
+		stats.Percentage, stats.TotalMhsSemester, stats.TotalDosenSemester))
+
+	if tasks, tErr := re.academic.GetPendingTasks(ctx, courses); tErr != nil {
+		return "", tErr
+	} else {
+		upcoming := make([]TaskItem, 0, len(tasks))
+		for _, t := range tasks {
+			dl, ok := parseTaskDeadline(t.Deadline)
+			if !ok {
+				continue
+			}
+			if until := dl.Sub(now); until > 0 && until <= digestTaskHorizon {
+				upcoming = append(upcoming, t)
+			}
+		}
+		sb.WriteString("\n📝 <b>Tugas 7 Hari ke Depan:</b>\n")
+		if len(upcoming) == 0 {
+			sb.WriteString("✅ Tidak ada tugas mendesak.\n")
+		} else {
+			limit := len(upcoming)
+			if limit > 5 {
+				limit = 5
+			}
+			for i := 0; i < limit; i++ {
+				t := upcoming[i]
+				sb.WriteString(fmt.Sprintf("• <b>%s</b> (%s) — %s\n",
+					html.EscapeString(t.Title), html.EscapeString(t.CourseName), html.EscapeString(t.Deadline)))
+			}
+			if len(upcoming) > limit {
+				sb.WriteString(fmt.Sprintf("<i>... dan %d tugas lainnya</i>\n", len(upcoming)-limit))
+			}
+		}
+	}
+
+	if items, sErr := re.academic.GetSchedule(ctx, tahun, semester); sErr != nil {
+		return "", sErr
+	} else {
+		nowWIB := now.In(WIBLocation)
+		dayVal := int(nowWIB.Weekday())
+		if dayVal == 0 {
+			dayVal = 7
+		}
+		var today []ScheduleItem
+		for _, item := range items {
+			if item.DayValue() == dayVal {
+				today = append(today, item)
+			}
+		}
+		sb.WriteString("\n📅 <b>Jadwal Hari Ini:</b>\n")
+		if len(today) == 0 {
+			sb.WriteString("Tidak ada kelas hari ini.\n")
+		} else {
+			for _, item := range today {
+				sb.WriteString(fmt.Sprintf("• %s - %s <b>%s</b>\n",
+					html.EscapeString(item.JamAwal), html.EscapeString(item.JamAkhir), html.EscapeString(item.CourseName())))
+			}
+		}
+	}
+
+	return strings.TrimSpace(sb.String()), nil
+}
+
+func (re *ReminderEngine) checkClassReminders(ctx context.Context, now time.Time, tahun, semester int, courses []Course, lead time.Duration) int {
 	items, err := re.academic.GetSchedule(ctx, tahun, semester)
 	if err != nil {
 		slog.Warn("Reminder check skipped: schedule unavailable", "error", err)
@@ -112,7 +290,7 @@ func (re *ReminderEngine) checkClassReminders(ctx context.Context, now time.Time
 			continue
 		}
 		until := start.Sub(nowWIB)
-		if until <= 0 || until > classReminderLead {
+		if until <= 0 || until > lead {
 			continue
 		}
 
@@ -121,7 +299,7 @@ func (re *ReminderEngine) checkClassReminders(ctx context.Context, now time.Time
 			name = c.CourseName()
 		}
 		key := fmt.Sprintf("class:%s:%s:%s", TodayDate(nowWIB), item.JamAwal, name)
-		if !re.markSent(key, now) {
+		if re.wasSent(key) {
 			continue
 		}
 
@@ -137,12 +315,13 @@ func (re *ReminderEngine) checkClassReminders(ctx context.Context, now time.Time
 			slog.Warn("Failed to send class reminder", "error", err)
 			continue
 		}
+		re.markSent(key, now)
 		sent++
 	}
 	return sent
 }
 
-func (re *ReminderEngine) checkTaskReminders(ctx context.Context, now time.Time, courses []Course) int {
+func (re *ReminderEngine) checkTaskReminders(ctx context.Context, now time.Time, courses []Course, window time.Duration) int {
 	tasks, err := re.academic.GetPendingTasks(ctx, courses)
 	if err != nil {
 		slog.Warn("Reminder check skipped: tasks unavailable", "error", err)
@@ -156,12 +335,12 @@ func (re *ReminderEngine) checkTaskReminders(ctx context.Context, now time.Time,
 			continue
 		}
 		until := deadline.Sub(now)
-		if until <= 0 || until > taskReminderWindow {
+		if until <= 0 || until > window {
 			continue
 		}
 
 		key := fmt.Sprintf("task:%d:%s:%s", task.KuliahID, task.Title, task.Deadline)
-		if !re.markSent(key, now) {
+		if re.wasSent(key) {
 			continue
 		}
 
@@ -172,26 +351,44 @@ func (re *ReminderEngine) checkTaskReminders(ctx context.Context, now time.Time,
 			slog.Warn("Failed to send task reminder", "error", err)
 			continue
 		}
+		re.markSent(key, now)
 		sent++
 	}
 	return sent
 }
 
-func (re *ReminderEngine) markSent(key string, now time.Time) bool {
+func (re *ReminderEngine) wasSent(key string) bool {
 	re.mu.Lock()
 	defer re.mu.Unlock()
-	if _, ok := re.sent[key]; ok {
-		return false
-	}
+	_, ok := re.sent[key]
+	return ok
+}
+
+func (re *ReminderEngine) markSent(key string, now time.Time) {
+	re.mu.Lock()
+	defer re.mu.Unlock()
 	re.sent[key] = now
-	return true
+	if re.sentPath == "" {
+		return
+	}
+	data, err := json.Marshal(re.sent)
+	if err == nil {
+		err = writeFileAtomic(re.sentPath, data)
+	}
+	if err != nil {
+		slog.Warn("Failed to save reminder history", "error", err)
+	}
 }
 
 func (re *ReminderEngine) cleanup(now time.Time) {
 	re.mu.Lock()
 	defer re.mu.Unlock()
 	for k, t := range re.sent {
-		if now.Sub(t) > reminderRetention {
+		retention := reminderRetention
+		if strings.HasPrefix(k, "task:") {
+			retention = 336 * time.Hour
+		}
+		if now.Sub(t) > retention {
 			delete(re.sent, k)
 		}
 	}

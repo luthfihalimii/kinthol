@@ -14,6 +14,66 @@ import (
 	"time"
 )
 
+func TestParseCommandArgs(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		cmd  string
+		want string
+	}{
+		{"plain", "/reminder off", "/reminder", "off"},
+		{"mention", "/reminder@ethold_bot class on", "/reminder", "class on"},
+		{"no args", "/status", "/status", ""},
+		{"extra spaces", "/reminder   lead   20 ", "/reminder", "lead   20"},
+		{"alias text", "status", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parseCommandArgs(tt.text, tt.cmd); got != tt.want {
+				t.Errorf("parseCommandArgs(%q, %q) = %q, want %q", tt.text, tt.cmd, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestScanner_HandleReminderCommand(t *testing.T) {
+	scanner := NewScanner(nil, nil, nil, nil, nil, nil, 1)
+	if got := scanner.HandleTelegramCommand(context.Background(), "/reminder", ""); !strings.Contains(got, "tidak tersedia") {
+		t.Errorf("expected unavailable message, got %q", got)
+	}
+
+	re := NewReminderEngine(nil, nil, nil, nil)
+	re.SetSettingsPath(filepath.Join(t.TempDir(), "reminders.json"))
+	scanner.SetReminderEngine(re)
+
+	reply := scanner.HandleTelegramCommand(context.Background(), "/reminder", "")
+	if !strings.Contains(reply, "PENGATURAN REMINDER") {
+		t.Fatalf("status reply = %q", reply)
+	}
+
+	reply = scanner.HandleTelegramCommand(context.Background(), "/reminder", "class off")
+	if re.Settings().ClassReminder {
+		t.Error("class reminder should be off")
+	}
+	if !strings.Contains(reply, "Reminder Kelas: ❌ off") {
+		t.Errorf("reply after class off = %q", reply)
+	}
+
+	scanner.HandleTelegramCommand(context.Background(), "/reminder", "lead 30")
+	if got := re.Settings().ClassLeadMin; got != 30 {
+		t.Errorf("ClassLeadMin = %d, want 30", got)
+	}
+
+	scanner.HandleTelegramCommand(context.Background(), "/reminder", "day senin")
+	if got := re.Settings().DigestDay; got != int(time.Monday) {
+		t.Errorf("DigestDay = %d, want Monday", got)
+	}
+
+	if got := scanner.HandleTelegramCommand(context.Background(), "/reminder", "lead abc"); !strings.Contains(got, "1-720") {
+		t.Errorf("expected validation error, got %q", got)
+	}
+}
+
 func TestScanner_HandleTelegramCommand(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -65,13 +125,13 @@ func TestScanner_HandleTelegramCommand(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. /ping
-	reply := scanner.HandleTelegramCommand(ctx, "/ping")
+	reply := scanner.HandleTelegramCommand(ctx, "/ping", "")
 	if reply != "🏓 Pong!" {
 		t.Errorf("expected pong, got %q", reply)
 	}
 
 	// 2. /help
-	reply = scanner.HandleTelegramCommand(ctx, "/help")
+	reply = scanner.HandleTelegramCommand(ctx, "/help", "")
 	for _, expected := range []string{"/status", "/check", "/courses", "/whoami", "/today", "/pause", "/resume"} {
 		if !strings.Contains(reply, expected) {
 			t.Errorf("expected help text to contain %s, got %q", expected, reply)
@@ -79,13 +139,13 @@ func TestScanner_HandleTelegramCommand(t *testing.T) {
 	}
 
 	// 3. /status initial
-	reply = scanner.HandleTelegramCommand(ctx, "/status")
+	reply = scanner.HandleTelegramCommand(ctx, "/status", "")
 	if !strings.Contains(reply, "Status:</b> Aktif") {
 		t.Errorf("expected status to show Aktif, got %q", reply)
 	}
 
 	// 4. /pause and /resume
-	reply = scanner.HandleTelegramCommand(ctx, "/pause")
+	reply = scanner.HandleTelegramCommand(ctx, "/pause", "")
 	if !strings.Contains(reply, "Scanning Otomatis Dijeda") {
 		t.Errorf("expected pause message, got %q", reply)
 	}
@@ -93,12 +153,12 @@ func TestScanner_HandleTelegramCommand(t *testing.T) {
 		t.Errorf("expected scanner status to be paused")
 	}
 
-	reply = scanner.HandleTelegramCommand(ctx, "/status")
+	reply = scanner.HandleTelegramCommand(ctx, "/status", "")
 	if !strings.Contains(reply, "Dijeda") {
 		t.Errorf("expected status to show Dijeda, got %q", reply)
 	}
 
-	reply = scanner.HandleTelegramCommand(ctx, "/resume")
+	reply = scanner.HandleTelegramCommand(ctx, "/resume", "")
 	if !strings.Contains(reply, "Scanning Otomatis Dilanjutkan") {
 		t.Errorf("expected resume message, got %q", reply)
 	}
@@ -107,26 +167,26 @@ func TestScanner_HandleTelegramCommand(t *testing.T) {
 	}
 
 	// 5. /whoami
-	reply = scanner.HandleTelegramCommand(ctx, "/whoami")
+	reply = scanner.HandleTelegramCommand(ctx, "/whoami", "")
 	if !strings.Contains(reply, "Budi Santoso") || !strings.Contains(reply, "3120600001") {
 		t.Errorf("expected whoami reply to contain user info, got %q", reply)
 	}
 
 	// 6. /courses
-	reply = scanner.HandleTelegramCommand(ctx, "/courses")
+	reply = scanner.HandleTelegramCommand(ctx, "/courses", "")
 	if !strings.Contains(reply, "Algoritma &amp; Pemrograman") || !strings.Contains(reply, "Dr. Tech") {
 		t.Errorf("expected courses reply to contain course info, got %q", reply)
 	}
 
 	// 7. /today
-	reply = scanner.HandleTelegramCommand(ctx, "/today")
+	reply = scanner.HandleTelegramCommand(ctx, "/today", "")
 	if !strings.Contains(reply, "Belum ada presensi yang tercatat hari ini") {
 		t.Errorf("expected empty today reply, got %q", reply)
 	}
 
 	todayStr := TodayDate(NowWIB())
 	_ = state.AddRecord(PresenceRecord{Key: todayStr + "_presensi-key-99"})
-	reply = scanner.HandleTelegramCommand(ctx, "/today")
+	reply = scanner.HandleTelegramCommand(ctx, "/today", "")
 	if !strings.Contains(reply, "presensi-key-99") {
 		t.Errorf("expected today reply to contain added key, got %q", reply)
 	}
@@ -136,13 +196,13 @@ func TestScanner_HandleTelegramCommand(t *testing.T) {
 		CourseName: "Struktur Data",
 		Dosen:      "Prof. Algo",
 	})
-	reply = scanner.HandleTelegramCommand(ctx, "/today")
+	reply = scanner.HandleTelegramCommand(ctx, "/today", "")
 	if !strings.Contains(reply, "Struktur Data") || !strings.Contains(reply, "Prof. Algo") || !strings.Contains(reply, "presensi-key-100") {
 		t.Errorf("expected today reply to contain course metadata, got %q", reply)
 	}
 
 	// 8. unknown command
-	reply = scanner.HandleTelegramCommand(ctx, "/unknown")
+	reply = scanner.HandleTelegramCommand(ctx, "/unknown", "")
 	if !strings.Contains(reply, "Perintah tidak dikenal") {
 		t.Errorf("expected unknown command reply, got %q", reply)
 	}
@@ -275,43 +335,43 @@ func TestScanner_AcademicCommands(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. /jadwal
-	replyJadwal := scanner.HandleTelegramCommand(ctx, "/jadwal")
+	replyJadwal := scanner.HandleTelegramCommand(ctx, "/jadwal", "")
 	if !strings.Contains(replyJadwal, "Sistem Operasi") {
 		t.Errorf("expected /jadwal to contain 'Sistem Operasi', got: %s", replyJadwal)
 	}
 
 	// 2. /tugas
-	replyTugas := scanner.HandleTelegramCommand(ctx, "/tugas")
+	replyTugas := scanner.HandleTelegramCommand(ctx, "/tugas", "")
 	if !strings.Contains(replyTugas, "Tugas OS 1") {
 		t.Errorf("expected /tugas to contain 'Tugas OS 1', got: %s", replyTugas)
 	}
 
 	// 2a. /ujian
-	replyUjian := scanner.HandleTelegramCommand(ctx, "/ujian")
+	replyUjian := scanner.HandleTelegramCommand(ctx, "/ujian", "")
 	if !strings.Contains(replyUjian, "Sistem Operasi") || !strings.Contains(replyUjian, "JADWAL UJIAN ONLINE") {
 		t.Errorf("expected /ujian to contain 'Sistem Operasi', got: %s", replyUjian)
 	}
 
 	// 2b. /pengumuman
-	replyPengumuman := scanner.HandleTelegramCommand(ctx, "/pengumuman")
+	replyPengumuman := scanner.HandleTelegramCommand(ctx, "/pengumuman", "")
 	if !strings.Contains(replyPengumuman, "Pengumuman Akademik") || !strings.Contains(replyPengumuman, "PENGUMUMAN KAMPUS") || !strings.Contains(replyPengumuman, "📅 10-09-2024") {
 		t.Errorf("expected /pengumuman to contain 'Pengumuman Akademik' and date, got: %s", replyPengumuman)
 	}
 
 	// 3. /rekap
-	replyRekap := scanner.HandleTelegramCommand(ctx, "/rekap")
+	replyRekap := scanner.HandleTelegramCommand(ctx, "/rekap", "")
 	if !strings.Contains(replyRekap, "Kehadiran") {
 		t.Errorf("expected /rekap to contain 'Kehadiran', got: %s", replyRekap)
 	}
 
 	// 4. /relogin
-	replyRelogin := scanner.HandleTelegramCommand(ctx, "/relogin")
+	replyRelogin := scanner.HandleTelegramCommand(ctx, "/relogin", "")
 	if !strings.Contains(replyRelogin, "Budi Santoso") || !strings.Contains(replyRelogin, "Berhasil") {
 		t.Errorf("expected /relogin to contain success and user name, got: %s", replyRelogin)
 	}
 
 	// 5. /help includes all new commands
-	replyHelp := scanner.HandleTelegramCommand(ctx, "/help")
+	replyHelp := scanner.HandleTelegramCommand(ctx, "/help", "")
 	for _, cmd := range []string{"/jadwal", "/ujian", "/tugas", "/materi", "/pengumuman", "/rekap", "/relogin"} {
 		if !strings.Contains(replyHelp, cmd) {
 			t.Errorf("expected /help to mention %s, got: %s", cmd, replyHelp)
@@ -418,7 +478,7 @@ func TestScanner_UnauthorizedRetry(t *testing.T) {
 	initialLogins := atomic.LoadInt32(&loginCount)
 
 	// Test /courses retry on 401
-	replyCourses := scanner.HandleTelegramCommand(ctx, "/courses")
+	replyCourses := scanner.HandleTelegramCommand(ctx, "/courses", "")
 	if !strings.Contains(replyCourses, "Algoritma &amp; Pemrograman") {
 		t.Errorf("expected /courses to succeed after retry, got: %s", replyCourses)
 	}
@@ -427,7 +487,7 @@ func TestScanner_UnauthorizedRetry(t *testing.T) {
 	}
 
 	// Test /jadwal retry on 401
-	replyJadwal := scanner.HandleTelegramCommand(ctx, "/jadwal")
+	replyJadwal := scanner.HandleTelegramCommand(ctx, "/jadwal", "")
 	if !strings.Contains(replyJadwal, "Algoritma") {
 		t.Errorf("expected /jadwal to succeed after retry, got: %s", replyJadwal)
 	}
@@ -436,7 +496,7 @@ func TestScanner_UnauthorizedRetry(t *testing.T) {
 	}
 
 	// Test /tugas retry on 401
-	replyTugas := scanner.HandleTelegramCommand(ctx, "/tugas")
+	replyTugas := scanner.HandleTelegramCommand(ctx, "/tugas", "")
 	if !strings.Contains(replyTugas, "Tugas 1") {
 		t.Errorf("expected /tugas to succeed after retry, got: %s", replyTugas)
 	}
@@ -445,7 +505,7 @@ func TestScanner_UnauthorizedRetry(t *testing.T) {
 	}
 
 	// Test /rekap retry on 401
-	replyRekap := scanner.HandleTelegramCommand(ctx, "/rekap")
+	replyRekap := scanner.HandleTelegramCommand(ctx, "/rekap", "")
 	if !strings.Contains(replyRekap, "Kehadiran") {
 		t.Errorf("expected /rekap to succeed after retry, got: %s", replyRekap)
 	}
@@ -513,7 +573,7 @@ func TestScanner_Check_NonBlockingAndCooldown(t *testing.T) {
 
 	// 1. In-progress scan simulation
 	scanner.scanMu.Lock()
-	inProgressReply := scanner.HandleTelegramCommand(ctx, "/check")
+	inProgressReply := scanner.HandleTelegramCommand(ctx, "/check", "")
 	scanner.scanMu.Unlock()
 
 	if !strings.Contains(inProgressReply, "Sedang Berlangsung") {
@@ -521,13 +581,13 @@ func TestScanner_Check_NonBlockingAndCooldown(t *testing.T) {
 	}
 
 	// 2. Normal scan
-	normalReply := scanner.HandleTelegramCommand(ctx, "/check")
+	normalReply := scanner.HandleTelegramCommand(ctx, "/check", "")
 	if !strings.Contains(normalReply, "Selesai") {
 		t.Errorf("expected completed scan response, got: %s", normalReply)
 	}
 
 	// 3. Immediate repeated check triggers cooldown
-	cooldownReply := scanner.HandleTelegramCommand(ctx, "/check")
+	cooldownReply := scanner.HandleTelegramCommand(ctx, "/check", "")
 	if !strings.Contains(cooldownReply, "Baru Saja Selesai") {
 		t.Errorf("expected cooldown response, got: %s", cooldownReply)
 	}
@@ -572,12 +632,12 @@ func TestScanner_Relogin_Cooldown(t *testing.T) {
 
 	ctx := context.Background()
 
-	reply1 := scanner.HandleTelegramCommand(ctx, "/relogin")
+	reply1 := scanner.HandleTelegramCommand(ctx, "/relogin", "")
 	if !strings.Contains(reply1, "Berhasil") {
 		t.Errorf("expected first relogin to succeed, got: %s", reply1)
 	}
 
-	reply2 := scanner.HandleTelegramCommand(ctx, "/relogin")
+	reply2 := scanner.HandleTelegramCommand(ctx, "/relogin", "")
 	if !strings.Contains(reply2, "Dibatasi") {
 		t.Errorf("expected second relogin to be rate limited/cooldown, got: %s", reply2)
 	}
@@ -638,13 +698,13 @@ func TestScanner_Roster_Cache(t *testing.T) {
 
 	ctx := context.Background()
 
-	reply1 := scanner.HandleTelegramCommand(ctx, "/presensi_kelas")
+	reply1 := scanner.HandleTelegramCommand(ctx, "/presensi_kelas", "")
 	callsAfter1 := checkCalls.Load()
 	if callsAfter1 != 1 {
 		t.Errorf("expected 1 call to check course presence, got %d", callsAfter1)
 	}
 
-	reply2 := scanner.HandleTelegramCommand(ctx, "/presensi_kelas")
+	reply2 := scanner.HandleTelegramCommand(ctx, "/presensi_kelas", "")
 	callsAfter2 := checkCalls.Load()
 	if callsAfter2 != callsAfter1 {
 		t.Errorf("expected cached roster response, calls increased from %d to %d", callsAfter1, callsAfter2)

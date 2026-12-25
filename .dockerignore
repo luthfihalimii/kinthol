@@ -4,3 +4,12 @@ ethold
 .git
 .gitignore
 README.md
+
+.env.*
+*.session
+*.lock
+*.telegram-offset
+*.sent
+*.tmp
+.session-*
+*.log

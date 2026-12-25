@@ -25,7 +25,7 @@ func TestCookieSessionPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	jar.SetCookies(target, []*http.Cookie{{Name: "ETHOL_SESS", Value: "abc", Path: "/"}})
-	if err := SaveCookies(jar, path, urls); err != nil {
+	if err := SaveCookies(jar, path, urls, "login", "123"); err != nil {
 		t.Fatalf("save cookies: %v", err)
 	}
 
@@ -33,7 +33,10 @@ func TestCookieSessionPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := LoadCookies(restored, path, urls); err != nil {
+	if _, err := LoadCookies(restored, path, urls, "other"); err == nil || len(restored.Cookies(target)) > 0 {
+		t.Fatal("restored another account")
+	}
+	if nrp, err := LoadCookies(restored, path, urls, "login"); err != nil || nrp != "123" {
 		t.Fatalf("load cookies: %v", err)
 	}
 	got := restored.Cookies(target)
@@ -41,7 +44,7 @@ func TestCookieSessionPersistence(t *testing.T) {
 		t.Fatalf("restored cookies = %+v, want ETHOL_SESS=abc", got)
 	}
 
-	if err := LoadCookies(restored, filepath.Join(dir, "missing.json"), urls); err == nil {
+	if _, err := LoadCookies(restored, filepath.Join(dir, "missing.json"), urls, "login"); err == nil {
 		t.Error("expected error loading a missing session file")
 	}
 }

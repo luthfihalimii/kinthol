@@ -21,8 +21,8 @@ func waitPendingDeletions(tn *TelegramNotifier) {
 }
 
 // PollOnce is a synchronous single-shot poll kept for tests. Production uses
-// StartCommandPoller, which dispatches updates to a dedicated worker.
-func (tn *TelegramNotifier) PollOnce(ctx context.Context, offset int64, handler func(ctx context.Context, cmd string) string) (int64, error) {
+// StartCommandPoller, which persists offsets after processing.
+func (tn *TelegramNotifier) PollOnce(ctx context.Context, offset int64, handler func(ctx context.Context, cmd, args string) string) (int64, error) {
 	updates, err := tn.fetchUpdates(ctx, offset)
 	if err != nil {
 		return offset, err
@@ -114,7 +114,7 @@ func TestStartCommandPollerProcessesUpdates(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handled := make(chan string, 1)
-	go tn.StartCommandPoller(ctx, func(_ context.Context, cmd string) string {
+	go tn.StartCommandPoller(ctx, func(_ context.Context, cmd, _ string) string {
 		select {
 		case handled <- cmd:
 		default:
@@ -204,7 +204,7 @@ func TestTelegramNotifier_PollOnce(t *testing.T) {
 	ctx := context.Background()
 
 	var handledCmds []string
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		handledCmds = append(handledCmds, cmd)
 		if cmd == "/ping" {
 			return "pong"
@@ -485,7 +485,7 @@ func TestTelegramNotifier_RateLimiter_SpamSuppression(t *testing.T) {
 
 	tn := NewTelegramNotifier(client, server.URL, "123", "555")
 	var handledCount int
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		handledCount++
 		return "status-ok"
 	}
@@ -573,7 +573,7 @@ func TestTelegramNotifier_CommandTimeout(t *testing.T) {
 
 	tn := NewTelegramNotifier(client, server.URL, "123", "777")
 	var hasDeadline bool
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		_, hasDeadline = ctx.Deadline()
 		return "done"
 	}
@@ -943,7 +943,7 @@ func TestTelegramNotifier_SingleMessageReplacementCycle(t *testing.T) {
 	tn := NewTelegramNotifier(client, server.URL, "123", "999")
 	tn.rateLimiter = nil
 
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		return "reply to " + cmd
 	}
 
@@ -1110,7 +1110,7 @@ func TestTelegramNotifier_InstantUserPromptDeletion(t *testing.T) {
 	tn := NewTelegramNotifier(client, server.URL, "123", "999")
 	tn.rateLimiter = nil
 
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		time.Sleep(20 * time.Millisecond)
 		return "reply: " + cmd
 	}
@@ -1220,7 +1220,7 @@ func TestTelegramNotifier_PollOnce_TextAlias(t *testing.T) {
 	}
 
 	tn := NewTelegramNotifier(client, server.URL, "123", "999")
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		mu.Lock()
 		lastHandled = cmd
 		mu.Unlock()
@@ -1293,7 +1293,7 @@ func TestTelegramNotifier_InlineKeyboard(t *testing.T) {
 	tn.SetInlineKeyboard(buttons)
 
 	// 1. Interactive reply in PollOnce should include inline_keyboard markup
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		return "help menu"
 	}
 	_, err = tn.PollOnce(context.Background(), 0, handler)
@@ -1398,7 +1398,7 @@ func TestTelegramNotifier_PollOnce_CallbackQuery(t *testing.T) {
 	}
 
 	tn := NewTelegramNotifier(client, server.URL, "123", "999")
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		mu.Lock()
 		lastHandledCmd = cmd
 		mu.Unlock()
@@ -1478,7 +1478,7 @@ func TestTelegramNotifier_PollOnce_CallbackQuery_Unauthorized(t *testing.T) {
 	}
 
 	tn := NewTelegramNotifier(client, server.URL, "123", "999")
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		mu.Lock()
 		handlerCalled = true
 		mu.Unlock()
@@ -1737,7 +1737,7 @@ func TestTelegramNotifier_PollOnce_TopicFilter(t *testing.T) {
 	tn.SetThreadIDs(100, 200)
 
 	var handledCmds []string
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		handledCmds = append(handledCmds, cmd)
 		return "Handled: " + cmd
 	}
@@ -1843,7 +1843,7 @@ func TestTelegramNotifier_PollOnce_NotificationTopicRejected_ZeroCommandThreadID
 	tn.SetThreadIDs(0, 200)
 
 	var handledCmds []string
-	handler := func(ctx context.Context, cmd string) string {
+	handler := func(ctx context.Context, cmd, args string) string {
 		handledCmds = append(handledCmds, cmd)
 		return "Handled: " + cmd
 	}
@@ -1977,16 +1977,79 @@ func BenchmarkTelegram_SendMessageIDs(b *testing.B) {
 	}))
 	defer server.Close()
 
-	client, err := NewHTTPClient()
-	if err != nil {
-		b.Fatal(err)
-	}
-	tn := NewTelegramNotifier(client, server.URL, "token", "123")
+	tn := NewTelegramNotifier(fixtureClient(b), server.URL, "token", "123")
 	ctx := context.Background()
 	msg := "Hello Telegram Notification Bench"
 
 	b.ResetTimer()
 	for b.Loop() {
-		_, _ = tn.SendMessageIDs(ctx, msg)
+		ids, err := tn.SendMessageIDs(ctx, msg)
+		if err != nil || len(ids) != 1 || ids[0] != 123 {
+			b.Fatalf("unexpected Telegram response: ids=%v err=%v", ids, err)
+		}
+	}
+}
+
+func TestPollerDoesNotAdvanceWhileHandling(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "getUpdates") {
+			w.Write([]byte(`{"ok":true,"result":[{"update_id":10,"message":{"chat":{"id":42},"text":"/status"}}]}`))
+			return
+		}
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	tn := NewTelegramNotifier(srv.Client(), srv.URL, "dummy", "42")
+	tn.SetUpdateOffsetPath(filepath.Join(t.TempDir(), "offset"))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tn.StartCommandPoller(ctx, func(context.Context, string, string) string {
+			cancel()
+			return ""
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("poller hung")
+	}
+	if tn.loadUpdateOffset() != 0 {
+		t.Fatal("interrupted update acknowledged")
+	}
+}
+func TestTelegramRejectedResponses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"ok":false}`)) }))
+	defer srv.Close()
+	tn := NewTelegramNotifier(srv.Client(), srv.URL, "dummy", "42")
+	if tn.SendMessage(t.Context(), "test") == nil || tn.answerCallbackQuery(t.Context(), "id", "") == nil || tn.EditMessageText(t.Context(), 1, "test", nil) == nil {
+		t.Fatal("accepted rejected response")
+	}
+}
+
+func TestRetryOnlyFailedChunk(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 2 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		var msg tgSendMessagePayload
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			t.Error(err)
+		}
+		if n == 3 && msg.Text != "tail" {
+			t.Error("resent a successful chunk")
+		}
+		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d}}`, n)
+	}))
+	defer srv.Close()
+	tn := NewTelegramNotifier(srv.Client(), srv.URL, "dummy", "42")
+	ids, err := tn.SendMessageIDs(t.Context(), strings.Repeat("x", maxTelegramMessageLen-1)+"\ntail")
+	if err != nil || len(ids) != 2 || ids[0] != 1 || ids[1] != 3 || calls.Load() != 3 {
+		t.Fatalf("ids=%v err=%v", ids, err)
 	}
 }

@@ -3,6 +3,7 @@ package ethol
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,13 +31,16 @@ func TestRestoreSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth := NewAuthManager(client, server.URL, "u", "p")
+	auth := NewAuthManager(client, server.URL, "3120", "p")
 
 	if _, err := auth.RestoreSession(context.Background()); err == nil {
 		t.Error("expected restore to fail with an invalid session")
 	}
 
 	valid.Store(true)
+	if _, err := NewAuthManager(client, server.URL, "3121", "p").RestoreSession(t.Context()); err == nil {
+		t.Fatal("accepted another account")
+	}
 	user, err := auth.RestoreSession(context.Background())
 	if err != nil {
 		t.Fatalf("restore session: %v", err)
@@ -495,5 +499,19 @@ func BenchmarkExtractCASForm(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_, _, _ = extractCASForm(strings.NewReader(htmlData))
+	}
+}
+
+func TestCASRejectsUntrustedForm(t *testing.T) {
+	for _, action := range []string{"http://online.mis.pens.ac.id/login", "https://untrusted.invalid/login", "//online.mis.pens.ac.id.untrusted.invalid/"} {
+		client := &http.Client{Transport: &testRoundTripper{fn: func(req *http.Request) (*http.Response, error) {
+			if req.Method != http.MethodGet {
+				t.Fatal("unexpected credential submission")
+			}
+			return &http.Response{Request: req, StatusCode: 200, Body: io.NopCloser(strings.NewReader(`<form id="fm1" action="` + action + `"></form>`))}, nil
+		}}}
+		if _, err := NewAuthManager(client, "https://online.mis.pens.ac.id", "u", "p").Login(t.Context()); err == nil || !strings.Contains(err.Error(), "untrusted") {
+			t.Fatalf("unexpected validation: %v", err)
+		}
 	}
 }

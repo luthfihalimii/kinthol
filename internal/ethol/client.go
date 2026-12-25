@@ -3,6 +3,7 @@ package ethol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -91,9 +92,9 @@ func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		setDefaultHeader(req.Header, "Sec-Fetch-Mode", "cors")
 		setDefaultHeader(req.Header, "Sec-Fetch-Dest", "empty")
 		if t.profile.secChUa != "" {
-			setDefaultHeader(req.Header, "Sec-CH-UA", t.profile.secChUa)
-			setDefaultHeader(req.Header, "Sec-CH-UA-Mobile", t.profile.secChUaMobile)
-			setDefaultHeader(req.Header, "Sec-CH-UA-Platform", t.profile.secChUaPlatform)
+			setDefaultHeader(req.Header, "Sec-Ch-Ua", t.profile.secChUa)
+			setDefaultHeader(req.Header, "Sec-Ch-Ua-Mobile", t.profile.secChUaMobile)
+			setDefaultHeader(req.Header, "Sec-Ch-Ua-Platform", t.profile.secChUaPlatform)
 		}
 	}
 
@@ -157,7 +158,7 @@ func waitTransportRetry(ctx context.Context, resp *http.Response, attempt int) e
 }
 
 func setDefaultHeader(h http.Header, key, value string) {
-	if value != "" && h.Get(key) == "" {
+	if value != "" && len(h[key]) == 0 {
 		h.Set(key, value)
 	}
 }
@@ -233,16 +234,18 @@ func NewHTTPClient() (*http.Client, error) {
 }
 
 type cookieSession struct {
+	Login   string                    `json:"login"`
+	NRP     string                    `json:"nrp"`
 	Cookies map[string][]*http.Cookie `json:"cookies"`
 }
 
 // SaveCookies persists the cookies matching urls to path using an atomic write.
 // It is used to reuse the CAS session across restarts.
-func SaveCookies(jar http.CookieJar, path string, urls []string) error {
+func SaveCookies(jar http.CookieJar, path string, urls []string, login, nrp string) error {
 	if jar == nil || path == "" {
 		return nil
 	}
-	session := cookieSession{Cookies: make(map[string][]*http.Cookie)}
+	session := cookieSession{Login: login, NRP: nrp, Cookies: make(map[string][]*http.Cookie)}
 	for _, raw := range urls {
 		u, err := url.Parse(raw)
 		if err != nil {
@@ -253,27 +256,33 @@ func SaveCookies(jar http.CookieJar, path string, urls []string) error {
 		}
 	}
 	if len(session.Cookies) == 0 {
-		return nil
+		return errors.New("no session cookies to persist")
 	}
 	data, err := json.Marshal(session)
 	if err != nil {
 		return fmt.Errorf("marshal cookie session: %w", err)
 	}
-	return writeFileAtomic(path, data, 0600)
+	return writeFileAtomic(path, data)
 }
 
 // LoadCookies restores cookies previously written by SaveCookies.
-func LoadCookies(jar http.CookieJar, path string, urls []string) error {
+func LoadCookies(jar http.CookieJar, path string, urls []string, login string) (string, error) {
 	if jar == nil || path == "" {
-		return nil
+		return "", nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var session cookieSession
 	if err := json.Unmarshal(data, &session); err != nil {
-		return fmt.Errorf("parse cookie session: %w", err)
+		return "", fmt.Errorf("parse cookie session: %w", err)
+	}
+	if session.Login != "" && session.Login != login {
+		return "", errors.New("session owner changed")
+	}
+	if session.Login == "" || session.NRP == "" || len(session.Cookies) == 0 {
+		return "", errors.New("session has no identity")
 	}
 	for _, raw := range urls {
 		u, err := url.Parse(raw)
@@ -281,21 +290,30 @@ func LoadCookies(jar http.CookieJar, path string, urls []string) error {
 			continue
 		}
 		if cookies := session.Cookies[raw]; len(cookies) > 0 {
+			for _, cookie := range cookies {
+				if cookie == nil || cookie.Valid() != nil {
+					return "", errors.New("invalid saved cookie")
+				}
+			}
 			jar.SetCookies(u, cookies)
 		}
 	}
-	return nil
+	return session.NRP, nil
 }
 
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+func writeFileAtomic(path string, data []byte) error {
+	return writeAtomic(path, func(f *os.File) error { _, err := f.Write(data); return err })
+}
+
+func writeAtomic(path string, write func(*os.File) error) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".session-*")
 	if err != nil {
-		return fmt.Errorf("create temp session file: %w", err)
+		return fmt.Errorf("create temporary file: %w", err)
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.Write(data); err != nil {
+	if err := write(tmp); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -306,8 +324,13 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, perm); err != nil {
-		return err
-	}
 	return os.Rename(tmpName, path)
+}
+
+func errorText(err error) string {
+	var networkErr *url.Error
+	if errors.As(err, &networkErr) {
+		return "Permintaan jaringan gagal. Coba lagi nanti."
+	}
+	return err.Error()
 }

@@ -4,7 +4,7 @@ package ethol
 
 import (
 	"log/slog"
-	"strings"
+	"net/url"
 	"time"
 )
 
@@ -23,7 +23,7 @@ func devLog(msg string, args ...any) {
 func devLogHTTP(method, rawURL string, status int, dur time.Duration, err error) {
 	rawURL = redactDevURL(rawURL)
 	if err != nil {
-		slog.Debug("dev: http request error", "method", method, "url", rawURL, "duration", dur, "error", err)
+		slog.Debug("dev: http request error", "method", method, "url", rawURL, "duration", dur, "failed", true)
 		return
 	}
 	slog.Debug("dev: http request", "method", method, "url", rawURL, "status", status, "duration", dur)
@@ -31,21 +31,16 @@ func devLogHTTP(method, rawURL string, status int, dur time.Duration, err error)
 
 func devLogTelegramCommand(chatID int64, cmd string, dur time.Duration, replyLen int, err error) {
 	if err != nil {
-		slog.Debug("dev: telegram command failed", "chat_id", chatID, "cmd", cmd, "duration", dur, "error", err)
+		slog.Debug("dev: telegram command failed", "chat_id", chatID, "cmd", cmd, "duration", dur, "failed", true)
 		return
 	}
 	slog.Debug("dev: telegram command handled", "chat_id", chatID, "cmd", cmd, "duration", dur, "reply_len", replyLen)
 }
 
 func redactDevURL(rawURL string) string {
-	for _, key := range []string{"token", "key", "password", "secret"} {
-		if i := strings.Index(rawURL, key+"="); i >= 0 {
-			if end := strings.IndexByte(rawURL[i:], '&'); end >= 0 {
-				rawURL = rawURL[:i] + key + "=[REDACTED]" + rawURL[i+end:]
-			} else {
-				rawURL = rawURL[:i] + key + "=[REDACTED]"
-			}
-		}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() == "" {
+		return "[REDACTED]"
 	}
-	return rawURL
+	return u.Hostname()
 }

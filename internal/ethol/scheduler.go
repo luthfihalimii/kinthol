@@ -167,4 +167,3 @@ func calculateJitter(base time.Duration, fraction float64) time.Duration {
 	}
 	return interval
 }
-

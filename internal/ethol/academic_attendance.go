@@ -88,14 +88,18 @@ func (am *AcademicManager) GetAttendanceRoster(ctx context.Context, c Course, ke
 			return
 		}
 
-		if resp.StatusCode == http.StatusOK {
-			var items []RosterItem
-			if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&items); err == nil {
-				for _, item := range items {
-					if item.NRP != "" || item.Nama != "" {
-						attendees = append(attendees, item)
-					}
-				}
+		if resp.StatusCode != http.StatusOK {
+			setRosterErr(fmt.Errorf("fetch roster: HTTP %d", resp.StatusCode))
+			return
+		}
+		var items []RosterItem
+		if err := decodeList(resp.Body, &items); err != nil {
+			setRosterErr(err)
+			return
+		}
+		for _, item := range items {
+			if item.NRP != "" || item.Nama != "" {
+				attendees = append(attendees, item)
 			}
 		}
 	}()
@@ -106,11 +110,13 @@ func (am *AcademicManager) GetAttendanceRoster(ctx context.Context, c Course, ke
 			am.baseURL, url.QueryEscape(key), c.Nomor, c.JenisSchema)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, absentURL, nil)
 		if err != nil {
+			setRosterErr(err)
 			return
 		}
 
 		resp, err := am.client.Do(req)
 		if err != nil {
+			setRosterErr(err)
 			return
 		}
 		defer func() {
@@ -123,14 +129,18 @@ func (am *AcademicManager) GetAttendanceRoster(ctx context.Context, c Course, ke
 			return
 		}
 
-		if resp.StatusCode == http.StatusOK {
-			var items []RosterItem
-			if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&items); err == nil {
-				for _, item := range items {
-					if item.NRP != "" || item.Nama != "" {
-						absentees = append(absentees, item)
-					}
-				}
+		if resp.StatusCode != http.StatusOK {
+			setRosterErr(fmt.Errorf("fetch roster: HTTP %d", resp.StatusCode))
+			return
+		}
+		var items []RosterItem
+		if err := decodeList(resp.Body, &items); err != nil {
+			setRosterErr(err)
+			return
+		}
+		for _, item := range items {
+			if item.NRP != "" || item.Nama != "" {
+				absentees = append(absentees, item)
 			}
 		}
 	}()
@@ -258,40 +268,7 @@ func (am *AcademicManager) FormatAttendanceStatsText(ctx context.Context, now ti
 		return "", err
 	}
 
-	if len(courses) == 0 {
-		return "📊 <b>REKAP PRESENSI KULIAH</b>\n\nTidak ada mata kuliah yang terdaftar.", nil
-	}
-
-	var sb strings.Builder
-	sb.WriteString("📊 <b>REKAP PRESENSI KULIAH</b>\n\n")
-	sb.WriteString(fmt.Sprintf("📈 <b>Kehadiran Semester:</b> %.1f%%\n", stats.Percentage))
-	sb.WriteString(fmt.Sprintf("📚 <b>Total Kehadiran:</b> %d / %d Sesi\n", stats.TotalMhsSemester, stats.TotalDosenSemester))
-	sb.WriteString(fmt.Sprintf("📅 <b>Status Hari Ini:</b> %d / %d Kelas Hadir\n\n", stats.TotalMhsToday, stats.TotalDosenToday))
-	sb.WriteString("<b>Rincian Mata Kuliah:</b>\n")
-
-	for _, c := range stats.Breakdown {
-		statusTag := "⚪ Belum Ada Sesi"
-		if c.DToday > 0 {
-			if c.MToday > 0 {
-				statusTag = "🟢 Tervalidasi Hadir"
-			} else {
-				statusTag = "⚠️ Belum Hadir"
-			}
-		} else if c.MToday > 0 {
-			statusTag = "🟢 Tervalidasi Hadir"
-		}
-
-		coursePct := 100.0
-		if c.Total > 0 {
-			coursePct = (float64(c.Hadir) / float64(c.Total)) * 100.0
-		}
-
-		sb.WriteString(fmt.Sprintf("• <b>%s</b>\n", html.EscapeString(c.Nama)))
-		sb.WriteString(fmt.Sprintf("  Kehadiran: %d/%d (%.1f%%)\n", c.Hadir, c.Total, coursePct))
-		sb.WriteString(fmt.Sprintf("  Status Hari Ini: %s\n", statusTag))
-	}
-
-	return strings.TrimSpace(sb.String()), nil
+	return formatAttendanceText(courses, stats), nil
 }
 
 // FormatAttendanceCSV renders the semester attendance recap as CSV.
@@ -347,8 +324,11 @@ func (am *AcademicManager) fetchStudentHistory(ctx context.Context, c Course, st
 		return nil, ErrUnauthorized
 	}
 	var studentItems []studentHistoryItem
-	if respHist.StatusCode == http.StatusOK {
-		_ = json.NewDecoder(io.LimitReader(respHist.Body, 256*1024)).Decode(&studentItems)
+	if respHist.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch history: HTTP %d", respHist.StatusCode)
+	}
+	if err := decodeList(respHist.Body, &studentItems); err != nil {
+		return nil, err
 	}
 	return studentItems, nil
 }
@@ -373,8 +353,11 @@ func (am *AcademicManager) fetchLecturerHistory(ctx context.Context, c Course, t
 		return nil, ErrUnauthorized
 	}
 	var lecturerItems []lecturerHistoryItem
-	if respDosen.StatusCode == http.StatusOK {
-		_ = json.NewDecoder(io.LimitReader(respDosen.Body, 256*1024)).Decode(&lecturerItems)
+	if respDosen.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch history: HTTP %d", respDosen.StatusCode)
+	}
+	if err := decodeList(respDosen.Body, &lecturerItems); err != nil {
+		return nil, err
 	}
 	return lecturerItems, nil
 }
@@ -480,6 +463,7 @@ func (am *AcademicManager) getAttendanceStatsAt(ctx context.Context, now time.Ti
 
 	key := fmt.Sprintf("%d-%d-%d-%s", tahun, semester, studentID, todayStr)
 	am.mu.RLock()
+	version := am.attendanceVersion
 	if entry, ok := am.attendanceCache[key]; ok && time.Since(entry.timestamp) < am.ttl {
 		stats := entry.stats
 		am.mu.RUnlock()
@@ -539,7 +523,9 @@ courseLoop:
 	}
 	wg.Wait()
 	berandaWg.Wait()
-
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if firstErr != nil {
 		return nil, firstErr
 	}
@@ -567,6 +553,10 @@ courseLoop:
 	}
 
 	am.mu.Lock()
+	if am.attendanceVersion != version {
+		am.mu.Unlock()
+		return stats, nil
+	}
 	nowTime := time.Now()
 	am.sweepExpiredLocked(nowTime)
 	am.attendanceCache[key] = attendanceCacheEntry{

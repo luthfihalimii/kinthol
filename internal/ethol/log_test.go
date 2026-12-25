@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -160,5 +161,14 @@ func BenchmarkTextHandler(b *testing.B) {
 		r := slog.NewRecord(recordTime, slog.LevelInfo, "Benchmark test message", 0)
 		r.AddAttrs(slog.String("course", "Matematika"), slog.Int("key", 12345), slog.Duration("duration", time.Second))
 		_ = h.Handle(ctx, r)
+	}
+}
+
+func TestLogSecrets(t *testing.T) {
+	var out bytes.Buffer
+	logger := slog.New(NewPrettyHandler(&out, nil))
+	logger.Warn("request failed", "cookie", "PRIVATE", "password", "PRIVATE", "error", &url.Error{Op: "GET", URL: "https://host/?key=PRIVATE", Err: io.EOF})
+	if strings.Contains(out.String(), "PRIVATE") {
+		t.Fatal("secret in output")
 	}
 }

@@ -128,3 +128,21 @@ func TestCourseManager_Refresh_ConcurrentDeduplication(t *testing.T) {
 		t.Errorf("expected 1 network call due to deduplication, got %d", calls)
 	}
 }
+
+func TestInvalidPeriodStopsCourseFetch(t *testing.T) {
+	for _, body := range []string{"500", "{", "{}"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/auth/config" {
+				t.Error("queried courses without a valid period")
+			}
+			if body == "500" {
+				w.WriteHeader(500)
+			}
+			w.Write([]byte(body))
+		}))
+		if _, err := NewCourseManager(srv.Client(), srv.URL, time.Minute).GetCourses(t.Context()); err == nil {
+			t.Errorf("accepted %s", body)
+		}
+		srv.Close()
+	}
+}

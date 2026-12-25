@@ -149,17 +149,16 @@ func (cm *CourseManager) refreshLocked(ctx context.Context) ([]Course, error) {
 		_ = respConf.Body.Close()
 	}()
 
-	tahun := 0
-	semester := 0
-	if respConf.StatusCode == http.StatusUnauthorized {
-		return nil, ErrUnauthorized
+	if respConf.StatusCode != http.StatusOK {
+		return nil, unauthorizedStatus(respConf.StatusCode, "academic configuration: HTTP %d", respConf.StatusCode)
 	}
-	if respConf.StatusCode == http.StatusOK {
-		var conf authConfigResponse
-		if err := json.NewDecoder(io.LimitReader(respConf.Body, 64*1024)).Decode(&conf); err == nil {
-			tahun = parseCount(conf.TahunAktif)
-			semester = parseCount(conf.SemesterAktif)
-		}
+	var conf authConfigResponse
+	if err := json.NewDecoder(io.LimitReader(respConf.Body, 64*1024)).Decode(&conf); err != nil {
+		return nil, fmt.Errorf("decode academic configuration: %w", err)
+	}
+	tahun, semester := parseCount(conf.TahunAktif), parseCount(conf.SemesterAktif)
+	if tahun <= 0 || semester <= 0 {
+		return nil, fmt.Errorf("invalid academic period")
 	}
 
 	// 2. Fetch enrolled courses
@@ -186,7 +185,7 @@ func (cm *CourseManager) refreshLocked(ctx context.Context) ([]Course, error) {
 	}
 
 	var courses []Course
-	if err := json.NewDecoder(io.LimitReader(respCourses.Body, 512*1024)).Decode(&courses); err != nil {
+	if err := decodeList(respCourses.Body, &courses); err != nil {
 		return nil, fmt.Errorf("decode kuliah: %w", err)
 	}
 

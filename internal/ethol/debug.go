@@ -3,7 +3,6 @@ package ethol
 import (
 	"context"
 	"fmt"
-	"html"
 	"os"
 	"runtime"
 	"time"
@@ -34,11 +33,10 @@ func (s *Scanner) handleDebug(ctx context.Context) string {
 		)
 	}
 
-	statePath := "Tidak tersedia"
-	if s.state != nil {
-		statePath = s.state.Path()
+	poll := "Belum pernah"
+	if !status.LastPoll.IsZero() {
+		poll = status.LastPoll.In(WIBLocation).Format(time.DateTime)
 	}
-
 	coursesCacheStr := "Tidak tersedia"
 	if s.courses != nil {
 		ageStr := "belum ada"
@@ -67,7 +65,7 @@ func (s *Scanner) handleDebug(ctx context.Context) string {
 			user = s.auth.User()
 		}
 		if user != nil {
-			userStr = fmt.Sprintf("%s (%s) [ID: %d]", html.EscapeString(user.Nama), html.EscapeString(user.NipNrp), user.Nomor)
+			userStr = "Terhubung"
 		}
 	}
 
@@ -91,7 +89,7 @@ func (s *Scanner) handleDebug(ctx context.Context) string {
 			"• <b>Mode:</b> %s (interval: %v)\n"+
 			"• <b>Last Scan:</b> %s\n\n"+
 			"💾 <b>Storage & Cache:</b>\n"+
-			"• <b>State File:</b> <code>%s</code>\n"+
+			"• Scan parsial: %d, antrean presensi: %d\n• Poll sukses: %s, notifikasi gagal: %d, belum ditandai dibaca: %d\n"+
 			"• <b>Recorded Keys:</b> Total: %d, Hari ini: %d\n"+
 			"• <b>Courses Cache:</b> %s\n"+
 			"• <b>Academic Cache:</b> %s\n\n"+
@@ -112,7 +110,7 @@ func (s *Scanner) handleDebug(ctx context.Context) string {
 		status.MinStagger, status.MaxStagger,
 		modeStr, status.ScanPlan.Interval,
 		lastScanStr,
-		html.EscapeString(statePath),
+		status.PartialScans, status.PendingSubmissions, poll, status.FailedNotifications, status.PendingReads,
 		status.TotalAttended, status.TodayAttended,
 		coursesCacheStr,
 		acadCacheStr,

@@ -219,13 +219,25 @@ func setupAcademicBenchmarkServer() *httptest.Server {
 	}))
 }
 
+// Keep request headers identical across benchmark runs.
+func fixtureClient(tb testing.TB) *http.Client {
+	tb.Helper()
+	client, err := NewHTTPClient()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	transport, ok := client.Transport.(*headerTransport)
+	if !ok {
+		tb.Fatal("expected header transport")
+	}
+	transport.profile = browserProfiles[0]
+	return client
+}
+
 func BenchmarkAcademic_FetchDecode_Schedule(b *testing.B) {
 	server := setupAcademicBenchmarkServer()
 	defer server.Close()
-	client, err := NewHTTPClient()
-	if err != nil {
-		b.Fatal(err)
-	}
+	client := fixtureClient(b)
 	am := NewAcademicManager(client, server.URL, 5*time.Minute)
 	ctx := context.Background()
 
@@ -244,10 +256,7 @@ func BenchmarkAcademic_FetchDecode_Schedule(b *testing.B) {
 func BenchmarkAcademic_FetchDecode_Tasks(b *testing.B) {
 	server := setupAcademicBenchmarkServer()
 	defer server.Close()
-	client, err := NewHTTPClient()
-	if err != nil {
-		b.Fatal(err)
-	}
+	client := fixtureClient(b)
 	am := NewAcademicManager(client, server.URL, 5*time.Minute)
 	ctx := context.Background()
 	courses := []Course{
@@ -270,10 +279,7 @@ func BenchmarkAcademic_FetchDecode_Tasks(b *testing.B) {
 func BenchmarkAcademic_FetchDecode_Materials(b *testing.B) {
 	server := setupAcademicBenchmarkServer()
 	defer server.Close()
-	client, err := NewHTTPClient()
-	if err != nil {
-		b.Fatal(err)
-	}
+	client := fixtureClient(b)
 	am := NewAcademicManager(client, server.URL, 5*time.Minute)
 	ctx := context.Background()
 	courses := []Course{
@@ -296,17 +302,14 @@ func BenchmarkAcademic_FetchDecode_Materials(b *testing.B) {
 func BenchmarkAcademic_FetchDecode_Announcements(b *testing.B) {
 	server := setupAcademicBenchmarkServer()
 	defer server.Close()
-	client, err := NewHTTPClient()
-	if err != nil {
-		b.Fatal(err)
-	}
+	client := fixtureClient(b)
 	am := NewAcademicManager(client, server.URL, 5*time.Minute)
 	ctx := context.Background()
 
 	b.ResetTimer()
 	for b.Loop() {
 		am.mu.Lock()
-		am.announcementCache = announcementCacheEntry{}
+		am.announcementCache[0] = listEntry[AnnouncementItem]{}
 		am.mu.Unlock()
 		_, err := am.GetAnnouncements(ctx)
 		if err != nil {
@@ -318,10 +321,7 @@ func BenchmarkAcademic_FetchDecode_Announcements(b *testing.B) {
 func BenchmarkAcademic_FetchDecode_Exams(b *testing.B) {
 	server := setupAcademicBenchmarkServer()
 	defer server.Close()
-	client, err := NewHTTPClient()
-	if err != nil {
-		b.Fatal(err)
-	}
+	client := fixtureClient(b)
 	am := NewAcademicManager(client, server.URL, 5*time.Minute)
 	ctx := context.Background()
 
@@ -340,10 +340,7 @@ func BenchmarkAcademic_FetchDecode_Exams(b *testing.B) {
 func BenchmarkAcademic_FetchDecode_AttendanceStats(b *testing.B) {
 	server := setupAcademicBenchmarkServer()
 	defer server.Close()
-	client, err := NewHTTPClient()
-	if err != nil {
-		b.Fatal(err)
-	}
+	client := fixtureClient(b)
 	am := NewAcademicManager(client, server.URL, 5*time.Minute)
 	ctx := context.Background()
 	courses := []Course{
@@ -370,19 +367,19 @@ func TestAcademicManager_Eviction(t *testing.T) {
 	freshTime := time.Now()
 
 	am.mu.Lock()
-	am.scheduleCache["exp"] = scheduleCacheEntry{timestamp: expiredTime}
-	am.scheduleCache["fresh"] = scheduleCacheEntry{timestamp: freshTime}
-	am.taskCache[1] = taskCacheEntry{timestamp: expiredTime}
-	am.taskCache[2] = taskCacheEntry{timestamp: freshTime}
-	am.materialCache[1] = materialCacheEntry{timestamp: expiredTime}
-	am.materialCache[2] = materialCacheEntry{timestamp: freshTime}
-	am.videoCache[1] = videoCacheEntry{timestamp: expiredTime}
-	am.videoCache[2] = videoCacheEntry{timestamp: freshTime}
+	am.scheduleCache["exp"] = listEntry[ScheduleItem]{timestamp: expiredTime}
+	am.scheduleCache["fresh"] = listEntry[ScheduleItem]{timestamp: freshTime}
+	am.taskCache[courseKey{number: 1}] = listEntry[TaskItem]{timestamp: expiredTime}
+	am.taskCache[courseKey{number: 2}] = listEntry[TaskItem]{timestamp: freshTime}
+	am.materialCache[courseKey{number: 1}] = listEntry[MaterialItem]{timestamp: expiredTime}
+	am.materialCache[courseKey{number: 2}] = listEntry[MaterialItem]{timestamp: freshTime}
+	am.videoCache[courseKey{number: 1}] = listEntry[VideoItem]{timestamp: expiredTime}
+	am.videoCache[courseKey{number: 2}] = listEntry[VideoItem]{timestamp: freshTime}
 	am.attendanceCache["exp"] = attendanceCacheEntry{timestamp: expiredTime}
 	am.attendanceCache["fresh"] = attendanceCacheEntry{timestamp: freshTime}
-	am.examCache["exp"] = examCacheEntry{timestamp: expiredTime}
-	am.examCache["fresh"] = examCacheEntry{timestamp: freshTime}
-	am.announcementCache = announcementCacheEntry{items: []AnnouncementItem{{ID: 1}}, timestamp: expiredTime}
+	am.examCache["exp"] = listEntry[ExamItem]{timestamp: expiredTime}
+	am.examCache["fresh"] = listEntry[ExamItem]{timestamp: freshTime}
+	am.announcementCache[0] = listEntry[AnnouncementItem]{items: []AnnouncementItem{{ID: 1}}, timestamp: expiredTime}
 	am.mu.Unlock()
 
 	stats := am.CacheStats()
@@ -397,13 +394,13 @@ func TestAcademicManager_Eviction(t *testing.T) {
 	if _, ok := am.scheduleCache["fresh"]; len(am.scheduleCache) != 1 || !ok {
 		t.Errorf("scheduleCache not correctly evicted: %+v", am.scheduleCache)
 	}
-	if _, ok := am.taskCache[2]; len(am.taskCache) != 1 || !ok {
+	if _, ok := am.taskCache[courseKey{number: 2}]; len(am.taskCache) != 1 || !ok {
 		t.Errorf("taskCache not correctly evicted: %+v", am.taskCache)
 	}
-	if _, ok := am.materialCache[2]; len(am.materialCache) != 1 || !ok {
+	if _, ok := am.materialCache[courseKey{number: 2}]; len(am.materialCache) != 1 || !ok {
 		t.Errorf("materialCache not correctly evicted: %+v", am.materialCache)
 	}
-	if _, ok := am.videoCache[2]; len(am.videoCache) != 1 || !ok {
+	if _, ok := am.videoCache[courseKey{number: 2}]; len(am.videoCache) != 1 || !ok {
 		t.Errorf("videoCache not correctly evicted: %+v", am.videoCache)
 	}
 	if _, ok := am.attendanceCache["fresh"]; len(am.attendanceCache) != 1 || !ok {
@@ -412,7 +409,7 @@ func TestAcademicManager_Eviction(t *testing.T) {
 	if _, ok := am.examCache["fresh"]; len(am.examCache) != 1 || !ok {
 		t.Errorf("examCache not correctly evicted: %+v", am.examCache)
 	}
-	if !am.announcementCache.timestamp.IsZero() {
+	if !am.announcementCache[0].timestamp.IsZero() {
 		t.Errorf("announcementCache not evicted")
 	}
 }

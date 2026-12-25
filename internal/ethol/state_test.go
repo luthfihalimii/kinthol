@@ -8,13 +8,57 @@ import (
 	"testing"
 )
 
+func TestStateManagerPendingSubmissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	sm, err := NewStateManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := PendingSubmission{Key: "k1", CourseNomor: 5, CourseName: "Algo", Dosen: "Dr"}
+	if err := sm.AddPending(p); err != nil {
+		t.Fatal(err)
+	}
+	// Re-adding with zero attempts must not reset the original timestamp.
+	if err := sm.AddPending(p); err != nil {
+		t.Fatal(err)
+	}
+	list := sm.Pending()
+	if len(list) != 1 || list[0].Key != "k1" {
+		t.Fatalf("pending = %+v", list)
+	}
+	if list[0].FirstSeen == 0 {
+		t.Error("FirstSeen was not populated")
+	}
+
+	list[0].Attempts = 2
+	if err := sm.AddPending(list[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := NewStateManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reloaded.Pending()
+	if len(got) != 1 || got[0].Attempts != 2 || got[0].CourseName != "Algo" {
+		t.Fatalf("reloaded pending = %+v", got)
+	}
+	if err := reloaded.RemovePending("k1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Pending()) != 0 {
+		t.Error("pending entry was not removed")
+	}
+}
+
 func TestStateManagerPrunesExpiredRecords(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	recent := TodayDate(NowWIB()) + "_recent"
 	old := "2000-01-01_old"
 
 	sf := stateFile{
-		AttendedKeys: []string{recent, old, "raw-key"},
+		AttendedKeys: []string{recent, old, "old", "raw-key"},
 		LastUpdated:  "2000-01-01T00:00:00Z",
 	}
 	data, err := json.Marshal(sf)
@@ -35,7 +79,7 @@ func TestStateManagerPrunesExpiredRecords(t *testing.T) {
 	if !sm.Has("raw-key") {
 		t.Errorf("raw session key was pruned")
 	}
-	if sm.Has(old) {
+	if sm.Has(old) || sm.Has("old") {
 		t.Errorf("expired record was not pruned")
 	}
 }
@@ -65,8 +109,8 @@ func TestStateManager(t *testing.T) {
 	if !sm.Has("key1") || !sm.Has("key2") {
 		t.Fatal("expected key1 and key2 to be present")
 	}
-	if sm.Count() != 2 {
-		t.Fatalf("expected count 2, got %d", sm.Count())
+	if total, _, _ := sm.counts(""); total != 2 {
+		t.Fatalf("expected count 2, got %d", total)
 	}
 
 	// Reload from disk
@@ -195,15 +239,15 @@ func TestStateManager_CountWithPrefix(t *testing.T) {
 	sm.records["2026-09-11_b"] = PresenceRecord{Key: "2026-09-11_b"}
 	sm.records["2026-09-10_c"] = PresenceRecord{Key: "2026-09-10_c"}
 
-	if cnt := sm.CountWithPrefix("2026-09-11_"); cnt != 2 {
+	if _, cnt, _ := sm.counts("2026-09-11_"); cnt != 2 {
 		t.Fatalf("expected 2, got %d", cnt)
 	}
-	if cnt := sm.CountWithPrefix("2026-09-12_"); cnt != 0 {
+	if _, cnt, _ := sm.counts("2026-09-12_"); cnt != 0 {
 		t.Fatalf("expected 0, got %d", cnt)
 	}
 }
 
-func BenchmarkStateManager_CountWithPrefix(b *testing.B) {
+func BenchmarkStateManager_Counts(b *testing.B) {
 	sm := &StateManager{
 		records: make(map[string]PresenceRecord),
 	}
@@ -217,44 +261,23 @@ func BenchmarkStateManager_CountWithPrefix(b *testing.B) {
 	}
 	b.ResetTimer()
 	for b.Loop() {
-		_ = sm.CountWithPrefix("2026-09-11_")
+		_, _, _ = sm.counts("2026-09-11_")
 	}
 }
 
 func BenchmarkStateManager_AddRecord_1k(b *testing.B) {
-	dir := b.TempDir()
-	statePath := filepath.Join(dir, "bench_1k.json")
-	sm, err := NewStateManager(statePath)
-	if err != nil {
-		b.Fatal(err)
-	}
-	for i := 0; i < 1000; i++ {
-		sm.records[fmt.Sprintf("key_%04d", i)] = PresenceRecord{
-			Key:        fmt.Sprintf("key_%04d", i),
-			CourseName: "Pemrograman Web Lanjut",
-			Dosen:      "Dr. Dosen Pengampu, S.Kom., M.T.",
-			Time:       "08:00",
-		}
-	}
-	b.ResetTimer()
-	for i := 0; b.Loop(); i++ {
-		_ = sm.AddRecord(PresenceRecord{
-			Key:        fmt.Sprintf("bench_key_%d", i),
-			CourseName: "Sistem Terdistribusi",
-			Dosen:      "Dr. Lecturer",
-			Time:       "10:00",
-		})
-	}
+	benchmarkAddRecord(b, 1000)
 }
-
-func BenchmarkStateManager_AddRecord_10k(b *testing.B) {
+func BenchmarkStateManager_AddRecord_10k(b *testing.B) { benchmarkAddRecord(b, 10000) }
+func BenchmarkStateManager_AddRecord_50k(b *testing.B) { benchmarkAddRecord(b, 50000) }
+func benchmarkAddRecord(b *testing.B, size int) {
 	dir := b.TempDir()
-	statePath := filepath.Join(dir, "bench_10k.json")
+	statePath := filepath.Join(dir, "bench.json")
 	sm, err := NewStateManager(statePath)
 	if err != nil {
 		b.Fatal(err)
 	}
-	for i := 0; i < 10000; i++ {
+	for i := 0; i < size; i++ {
 		sm.records[fmt.Sprintf("key_%05d", i)] = PresenceRecord{
 			Key:        fmt.Sprintf("key_%05d", i),
 			CourseName: "Pemrograman Web Lanjut",
@@ -263,13 +286,15 @@ func BenchmarkStateManager_AddRecord_10k(b *testing.B) {
 		}
 	}
 	b.ResetTimer()
-	for i := 0; b.Loop(); i++ {
-		_ = sm.AddRecord(PresenceRecord{
-			Key:        fmt.Sprintf("bench_key_%d", i),
+	for b.Loop() {
+		if err := sm.AddRecord(PresenceRecord{
+			Key:        "key_00000",
 			CourseName: "Sistem Terdistribusi",
 			Dosen:      "Dr. Lecturer",
 			Time:       "10:00",
-		})
+		}); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
@@ -299,4 +324,51 @@ func BenchmarkStateManager_NewStateManager_10k(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+func TestStateRollbackAndUniqueCount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	sm, err := NewStateManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := PresenceRecord{Key: "id", CourseName: "prior"}
+	if err := sm.AddRecord(raw, PresenceRecord{Key: TodayDate(NowWIB()) + "_id"}); err != nil {
+		t.Fatal(err)
+	}
+	if total, _, _ := sm.counts(""); total != 1 {
+		t.Fatalf("paired record counted %d times", total)
+	}
+	if err := sm.AddPending(PendingSubmission{Key: "pending"}); err != nil {
+		t.Fatal(err)
+	}
+	sm.path = filepath.Join(t.TempDir(), "missing", "file")
+	if sm.AddRecord(PresenceRecord{Key: "id"}, PresenceRecord{Key: "new"}) == nil || sm.Has("new") || sm.records["id"] != raw {
+		t.Fatal("failed write changed attendance")
+	}
+	if sm.AddPending(PendingSubmission{Key: "new"}) == nil || sm.RemovePending("pending") == nil || len(sm.Pending()) != 1 || sm.Pending()[0].Key != "pending" {
+		t.Fatal("failed write changed queue")
+	}
+}
+func TestCorruptStateReleasesLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	for _, data := range []string{"{", "null", "", "{}"} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewExclusiveStateManager(path); err == nil {
+			t.Fatal("accepted invalid state")
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != data {
+			t.Fatal("state overwritten")
+		}
+	}
+	if err := os.WriteFile(path, []byte(`{"attended_keys":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sm, err := NewExclusiveStateManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm.Close()
 }

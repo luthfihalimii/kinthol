@@ -58,10 +58,12 @@ func TestAcademicManager_NotificationPolling(t *testing.T) {
 	am := NewAcademicManager(client, server.URL, 5*time.Minute)
 	ctx := context.Background()
 
-	err = am.PollNotifications(ctx, func(ket string) {
+	err = am.PollNotifications(ctx, func(_ context.Context, ket string) error {
 		presenceTriggered = true
-	}, func(ket string) {
+		return nil
+	}, func(_ context.Context, ket string) error {
 		taskTriggered = true
+		return nil
 	}, nil)
 
 	if err != nil {
@@ -80,10 +82,12 @@ func TestAcademicManager_NotificationPolling(t *testing.T) {
 	// Verify deduplication: a second poll should not trigger callbacks
 	presenceTriggered = false
 	taskTriggered = false
-	err = am.PollNotifications(ctx, func(ket string) {
+	err = am.PollNotifications(ctx, func(_ context.Context, ket string) error {
 		presenceTriggered = true
-	}, func(ket string) {
+		return nil
+	}, func(_ context.Context, ket string) error {
 		taskTriggered = true
+		return nil
 	}, nil)
 	if err != nil {
 		t.Fatalf("PollNotifications second run error: %v", err)
@@ -167,8 +171,9 @@ func TestAcademicManager_NotificationPolling_StringID(t *testing.T) {
 	}
 
 	am := NewAcademicManager(client, server.URL, 5*time.Minute)
-	err = am.PollNotifications(context.Background(), func(ket string) {
+	err = am.PollNotifications(context.Background(), func(_ context.Context, ket string) error {
 		presenceTriggered = true
+		return nil
 	}, nil, nil)
 
 	if err != nil {
@@ -222,10 +227,12 @@ func TestAcademicManager_NotificationPolling_UUIDAndStatusFilter(t *testing.T) {
 	}
 
 	am := NewAcademicManager(client, server.URL, 5*time.Minute)
-	err = am.PollNotifications(context.Background(), func(ket string) {
+	err = am.PollNotifications(context.Background(), func(_ context.Context, ket string) error {
 		presenceTriggered = true
-	}, func(ket string) {
+		return nil
+	}, func(_ context.Context, ket string) error {
 		taskTriggered = true
+		return nil
 	}, nil)
 
 	if err != nil {
@@ -276,10 +283,11 @@ func TestAcademicManager_PollNotifications_UnhandledCode(t *testing.T) {
 		receivedKode   string
 		receivedKet    string
 	)
-	err = am.PollNotifications(context.Background(), nil, nil, func(kode, ket string) {
+	err = am.PollNotifications(context.Background(), nil, nil, func(_ context.Context, kode, ket string) error {
 		otherTriggered = true
 		receivedKode = kode
 		receivedKet = ket
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("PollNotifications unhandled code error: %v", err)
@@ -381,7 +389,7 @@ func TestAcademicManager_BoundedNotificationMemory(t *testing.T) {
 
 	// Poll 12 batches = 1200 notifications
 	for i := 0; i < 12; i++ {
-		if err := am.PollNotifications(ctx, nil, nil, nil); err != nil {
+		if err := am.PollNotifications(ctx, nil, func(context.Context, string) error { return nil }, func(context.Context, string, string) error { return nil }); err != nil {
 			t.Fatalf("poll notifications batch %d: %v", i, err)
 		}
 	}
@@ -464,10 +472,12 @@ func TestAcademicManager_InitNotificationBaseline(t *testing.T) {
 
 	// 2. Poll immediately: baseline items should not trigger callbacks
 	var triggered []string
-	err = am.PollNotifications(ctx, func(ket string) {
+	err = am.PollNotifications(ctx, func(_ context.Context, ket string) error {
 		triggered = append(triggered, ket)
-	}, func(ket string) {
+		return nil
+	}, func(_ context.Context, ket string) error {
 		triggered = append(triggered, ket)
+		return nil
 	}, nil)
 	if err != nil {
 		t.Fatalf("PollNotifications failed: %v", err)
@@ -486,8 +496,9 @@ func TestAcademicManager_InitNotificationBaseline(t *testing.T) {
 	})
 	mu.Unlock()
 
-	err = am.PollNotifications(ctx, func(ket string) {
+	err = am.PollNotifications(ctx, func(_ context.Context, ket string) error {
 		triggered = append(triggered, ket)
+		return nil
 	}, nil, nil)
 	if err != nil {
 		t.Fatalf("PollNotifications failed on new item: %v", err)
@@ -542,8 +553,9 @@ func TestAcademicManager_StartNotificationPoller_Baseline(t *testing.T) {
 	defer cancel()
 
 	received := make(chan string, 10)
-	go am.StartNotificationPoller(pollerCtx, 20*time.Millisecond, nil, func(ket string) {
+	go am.StartNotificationPoller(pollerCtx, 20*time.Millisecond, nil, func(_ context.Context, ket string) error {
 		received <- ket
+		return nil
 	}, nil, nil)
 
 	// Baseline cycle executes; old item should NOT be sent to channel
@@ -563,6 +575,9 @@ func TestAcademicManager_StartNotificationPoller_Baseline(t *testing.T) {
 	})
 	mu.Unlock()
 
+	if am.lastPoll.Load() == 0 {
+		t.Error("missing successful baseline timestamp")
+	}
 	// New item should arrive
 	select {
 	case ket := <-received:
@@ -592,5 +607,51 @@ func TestCalculatePollerInterval(t *testing.T) {
 	}
 	if got := calculatePollerInterval(0); got != 0 {
 		t.Errorf("expected 0 for 0 base, got %v", got)
+	}
+}
+
+func TestDeliveryRetryAcrossRestart(t *testing.T) {
+	var reads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/notifikasi/mahasiswa-belum-baca":
+			w.Write([]byte(`{"jumlah":1}`))
+		case "/api/notifikasi/mahasiswa":
+			w.Write([]byte(`[{"idNotifikasi":"id","kodeNotifikasi":"TUGAS"}]`))
+		case "/api/notifikasi/mahasiswa-baca-notif":
+			if reads.Add(1) == 1 {
+				w.WriteHeader(500)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	path := t.TempDir() + "/history.json"
+	sends := 0
+	poll := func() error {
+		am := NewAcademicManager(srv.Client(), srv.URL, time.Minute)
+		if err := am.LoadNotificationHistory(path); err != nil {
+			t.Fatal(err)
+		}
+		return am.PollNotifications(t.Context(), nil, func(context.Context, string) error {
+			sends++
+			if sends == 1 {
+				return errors.New("offline")
+			}
+			return nil
+		}, nil)
+	}
+	if poll() == nil || reads.Load() != 0 {
+		t.Fatal("acknowledged failed delivery")
+	}
+	if poll() == nil || reads.Load() != 1 {
+		t.Fatal("ignored mark-read failure")
+	}
+	if err := poll(); err != nil {
+		t.Fatal(err)
+	}
+	if sends != 2 || reads.Load() != 2 {
+		t.Fatalf("sends=%d reads=%d", sends, reads.Load())
 	}
 }

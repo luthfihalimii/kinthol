@@ -6,37 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
-
-type ScannerStatus struct {
-	StartTime        time.Time
-	LastScanTime     time.Time
-	LastScanDuration time.Duration
-	LastScanErr      error
-	LastAttended     int
-	ScanPlan         ScanPlan
-	TotalAttended    int
-	TodayAttended    int
-	Paused           bool
-	WorkerCount      int
-	MinDelay         time.Duration
-	MaxDelay         time.Duration
-	MinStagger       time.Duration
-	MaxStagger       time.Duration
-	User             *UserInfo
-	ActiveCourse     string
-	CourseCount      int
-	Goroutines       int
-	SuccessfulScans  uint64
-	FailedScans      uint64
-	SuccessfulSubmit uint64
-	FailedSubmit     uint64
-}
 
 type commandState struct {
 	mu             sync.Mutex
@@ -74,10 +47,11 @@ type Scanner struct {
 	authFailed       atomic.Bool
 	successfulScans  atomic.Uint64
 	failedScans      atomic.Uint64
+	partialScans     atomic.Uint64
 	successfulSubmit atomic.Uint64
 	failedSubmit     atomic.Uint64
-	inFlightMu       sync.Mutex
-	inFlight         map[string]struct{}
+
+	reminders *ReminderEngine
 }
 
 func NewScanner(
@@ -92,89 +66,22 @@ func NewScanner(
 	if concurrency <= 0 {
 		concurrency = 4
 	}
-	return &Scanner{
-		auth:       auth,
-		courses:    courses,
-		presence:   presence,
-		academic:   academic,
-		state:      state,
-		notifier:   notifier,
+	s := &Scanner{
+		auth: auth, courses: courses, academic: academic, state: state, presence: presence, notifier: notifier,
 		concurr:    concurrency,
 		startTime:  time.Now(),
 		minDelay:   2 * time.Second,
 		maxDelay:   10 * time.Second,
 		minStagger: 50 * time.Millisecond,
 		maxStagger: 250 * time.Millisecond,
-		inFlight:   make(map[string]struct{}),
 	}
+	return s
 }
 
-func (s *Scanner) Status() ScannerStatus {
-	s.statusMu.RLock()
-	lastScanTime := s.lastScanTime
-	lastScanDur := s.lastScanDur
-	lastScanErr := s.lastScanErr
-	lastAttended := s.lastAttended
-	plan := s.currentPlan
-	s.statusMu.RUnlock()
-
-	if plan.Interval == 0 {
-		plan = NextScanPlan(NowWIB(), nil)
-	}
-
-	minD, maxD := s.PresenceDelay()
-	minS, maxS := s.WorkerStagger()
-
-	totalAttended := 0
-	todayAttended := 0
-	if s.state != nil {
-		totalAttended = s.state.Count()
-		todayAttended = s.state.CountWithPrefix(TodayDate(NowWIB()))
-	}
-
-	var user *UserInfo
-	if s.auth != nil {
-		user = s.auth.User()
-	}
-
-	courseCount := 0
-	activeCourse := "Tidak ada"
-	if s.courses != nil {
-		courseCount = s.courses.CachedCount()
-		if s.academic != nil {
-			if y, sem, ok := s.courses.CachedActivePeriod(); ok {
-				cachedCourses := s.courses.CachedCourses()
-				if active := s.academic.CachedActiveCourse(NowWIB(), y, sem, cachedCourses); active != nil {
-					activeCourse = active.CourseName()
-				}
-			}
-		}
-	}
-
-	return ScannerStatus{
-		StartTime:        s.startTime,
-		LastScanTime:     lastScanTime,
-		LastScanDuration: lastScanDur,
-		LastScanErr:      lastScanErr,
-		LastAttended:     lastAttended,
-		ScanPlan:         plan,
-		TotalAttended:    totalAttended,
-		TodayAttended:    todayAttended,
-		Paused:           s.paused.Load(),
-		WorkerCount:      s.concurr,
-		MinDelay:         minD,
-		MaxDelay:         maxD,
-		MinStagger:       minS,
-		MaxStagger:       maxS,
-		User:             user,
-		ActiveCourse:     activeCourse,
-		CourseCount:      courseCount,
-		Goroutines:       runtime.NumGoroutine(),
-		SuccessfulScans:  s.successfulScans.Load(),
-		FailedScans:      s.failedScans.Load(),
-		SuccessfulSubmit: s.successfulSubmit.Load(),
-		FailedSubmit:     s.failedSubmit.Load(),
-	}
+// SetReminderEngine attaches the reminder engine so the /reminder command can
+// inspect and update reminder settings.
+func (s *Scanner) SetReminderEngine(re *ReminderEngine) {
+	s.reminders = re
 }
 
 func (s *Scanner) NotifyStartup(ctx context.Context, version string) error {
@@ -291,22 +198,7 @@ func (s *Scanner) TryScanCourses(ctx context.Context, targetCourses []Course) (i
 	}
 	defer s.scanMu.Unlock()
 
-	scanStart := time.Now()
-	attended, err := s.scanCoursesInternal(ctx, targetCourses)
-	scanDur := time.Since(scanStart)
-
-	s.statusMu.Lock()
-	s.lastScanTime = scanStart
-	s.lastScanDur = scanDur
-	s.lastScanErr = err
-	s.lastAttended = attended
-	s.statusMu.Unlock()
-	if err == nil {
-		s.successfulScans.Add(1)
-	} else {
-		s.failedScans.Add(1)
-	}
-
+	attended, err := s.scanLocked(ctx, targetCourses)
 	return attended, false, err
 }
 
@@ -318,23 +210,7 @@ func (s *Scanner) ScanCourses(ctx context.Context, targetCourses []Course) (int,
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
 
-	scanStart := time.Now()
-	attended, err := s.scanCoursesInternal(ctx, targetCourses)
-	scanDur := time.Since(scanStart)
-
-	s.statusMu.Lock()
-	s.lastScanTime = scanStart
-	s.lastScanDur = scanDur
-	s.lastScanErr = err
-	s.lastAttended = attended
-	s.statusMu.Unlock()
-	if err == nil {
-		s.successfulScans.Add(1)
-	} else {
-		s.failedScans.Add(1)
-	}
-
-	return attended, err
+	return s.scanLocked(ctx, targetCourses)
 }
 
 func (s *Scanner) scanCoursesInternal(ctx context.Context, targetCourses []Course) (int, error) {
@@ -366,58 +242,7 @@ func (s *Scanner) scanCoursesInternal(ctx context.Context, targetCourses []Cours
 	}
 	courseQueue := prepareCourseQueue(courses, activeNomor)
 
-	type checkResult struct {
-		course Course
-		key    string
-		open   bool
-		err    error
-	}
-
-	jobs := make(chan Course, len(courseQueue))
-	results := make(chan checkResult, len(courseQueue))
-
-	var wg sync.WaitGroup
-	workers := s.concurr
-	if workers > len(courseQueue) {
-		workers = len(courseQueue)
-	}
-	devLog("Dispatching scan workers", "courses", len(courseQueue), "workers", workers)
-
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for c := range jobs {
-				if stagger := s.calculateWorkerStagger(); stagger > 0 {
-					timer := time.NewTimer(stagger)
-					select {
-					case <-ctx.Done():
-						timer.Stop()
-						return
-					case <-timer.C:
-					}
-				}
-				key, open, err := s.presence.CheckCourse(ctx, c)
-				if errors.Is(err, ErrUnauthorized) {
-					// Session expired mid-check: re-login and retry once
-					s.auth.MarkSessionExpired()
-					if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-						key, open, err = s.presence.CheckCourse(ctx, c)
-					}
-				}
-				results <- checkResult{course: c, key: key, open: open, err: err}
-			}
-		}()
-	}
-
-	for _, c := range courseQueue {
-		jobs <- c
-	}
-	close(jobs)
-
-	wg.Wait()
-	close(results)
-
+	results := s.checkCourses(ctx, courseQueue)
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -425,8 +250,12 @@ func (s *Scanner) scanCoursesInternal(ctx context.Context, targetCourses []Cours
 	attendedCount := 0
 	todayStr := TodayDate(NowWIB())
 
+	var failures []error
+	failedChecks := 0
 	for res := range results {
 		if res.err != nil {
+			failedChecks++
+			failures = append(failures, res.err)
 			slog.Warn("Failed checking course presence", "course", res.course.CourseName(), "error", res.err)
 			continue
 		}
@@ -436,14 +265,11 @@ func (s *Scanner) scanCoursesInternal(ctx context.Context, targetCourses []Cours
 
 		todayKey := todayStr + "_" + res.key
 		if s.state.Has(res.key) || s.state.Has(todayKey) {
-			slog.Debug("Active presence already recorded", "course", res.course.CourseName(), "key", res.key)
-			continue
-		}
-		if !s.beginSubmission(res.key) {
+			slog.Debug("Active presence already recorded", "course", res.course.CourseName())
 			continue
 		}
 
-		slog.Info("Open presence discovered!", "course", res.course.CourseName(), "key", res.key)
+		slog.Info("Open presence discovered!", "course", res.course.CourseName())
 
 		if delay := s.calculateDelay(); delay > 0 {
 			slog.Info("Delaying presence submission...", "course", res.course.CourseName(), "delay", delay)
@@ -462,59 +288,37 @@ func (s *Scanner) scanCoursesInternal(ctx context.Context, targetCourses []Cours
 			studentID = user.Nomor
 		}
 
-		msg, isSuccess, submitErr := s.presence.Submit(ctx, res.course, res.key, studentID)
-		if errors.Is(submitErr, ErrUnauthorized) {
-			s.auth.MarkSessionExpired()
-			if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-				msg, isSuccess, submitErr = s.presence.Submit(ctx, res.course, res.key, studentID)
-			}
-		}
-		s.endSubmission(res.key)
+		sub, submitErr := withAuthRetry(ctx, s.auth, func() (submitResult, error) {
+			msg, isSuccess, err := s.presence.Submit(ctx, res.course, res.key, studentID)
+			return submitResult{msg: msg, isSuccess: isSuccess}, err
+		})
+		msg, isSuccess := sub.msg, sub.isSuccess
 
 		if submitErr != nil {
 			s.failedSubmit.Add(1)
 			slog.Error("Failed to submit presence", "course", res.course.CourseName(), "error", submitErr)
+			failures = append(failures, submitErr, s.enqueuePending(res.course, res.key))
 			continue
 		}
 
 		if isSuccess {
 			s.successfulSubmit.Add(1)
-			slog.Info("Presence recorded successfully", "course", res.course.CourseName(), "msg", msg)
-			timeStr := NowWIB().Format("15:04")
-			rec := PresenceRecord{
-				Key:        todayKey,
-				CourseName: res.course.CourseName(),
-				Dosen:      res.course.Dosen,
-				Time:       timeStr,
+			if err := s.recordPresenceSuccess(ctx, res.course, res.key, msg); err != nil {
+				failures = append(failures, err)
+			} else {
+				attendedCount++
 			}
-			rawRec := PresenceRecord{
-				Key:        res.key,
-				CourseName: res.course.CourseName(),
-				Dosen:      res.course.Dosen,
-				Time:       timeStr,
-			}
-			if err := s.state.AddRecord(rawRec, rec); err != nil {
-				slog.Error("Failed to persist presence state", "course", res.course.CourseName(), "key", res.key, "error", err)
-				continue
-			}
-			if s.academic != nil {
-				s.academic.InvalidateAttendanceCache()
-			}
-			respText := msg
-			if s.academic != nil {
-				if attendees, _, total, rErr := s.academic.GetAttendanceRoster(ctx, res.course, res.key); rErr == nil && len(attendees) > 0 {
-					if total > 0 {
-						respText = fmt.Sprintf("%s (%d/%d hadir)", msg, len(attendees), total)
-					} else {
-						respText = fmt.Sprintf("%s (%d hadir)", msg, len(attendees))
-					}
-				}
-			}
-			_ = s.notifier.NotifyPresenceSuccess(ctx, res.course.CourseName(), res.course.Dosen, res.key, respText)
-			attendedCount++
 		} else {
-			slog.Warn("Presence response status not recognized as success", "course", res.course.CourseName(), "msg", msg)
+			slog.Warn("Presence response status not recognized as success", "course", res.course.CourseName())
+			s.failedSubmit.Add(1)
+			failures = append(failures, errors.New("presensi belum terkonfirmasi"), s.enqueuePending(res.course, res.key))
 		}
+	}
+
+	retried, retryErr := s.retryPending(ctx)
+	attendedCount += retried
+	if retryErr != nil {
+		failures = append(failures, retryErr)
 	}
 
 	if s.academic != nil {
@@ -527,23 +331,71 @@ func (s *Scanner) scanCoursesInternal(ctx context.Context, targetCourses []Cours
 	}
 	s.cmdState.mu.Unlock()
 
-	return attendedCount, nil
-}
-
-func (s *Scanner) beginSubmission(key string) bool {
-	s.inFlightMu.Lock()
-	defer s.inFlightMu.Unlock()
-	if _, ok := s.inFlight[key]; ok {
-		return false
+	if len(failures) > 0 {
+		kind := errPartialScan
+		if failedChecks == len(courseQueue) {
+			kind = errors.New("semua pemeriksaan gagal")
+		}
+		return attendedCount, fmt.Errorf("%w: %w", kind, errors.Join(failures...))
 	}
-	s.inFlight[key] = struct{}{}
-	return true
+	return attendedCount, ctx.Err()
 }
 
-func (s *Scanner) endSubmission(key string) {
-	s.inFlightMu.Lock()
-	delete(s.inFlight, key)
-	s.inFlightMu.Unlock()
+// recordPresenceSuccess persists a recorded presence and notifies the user.
+func (s *Scanner) recordPresenceSuccess(ctx context.Context, c Course, key, msg string) error {
+	if s.state == nil {
+		return errors.New("missing state store")
+	}
+	slog.Info("Presence recorded successfully", "course", c.CourseName())
+
+	timeStr := NowWIB().Format("15:04")
+	rec := PresenceRecord{
+		Key:        TodayDate(NowWIB()) + "_" + key,
+		CourseName: c.CourseName(),
+		Dosen:      c.Dosen,
+		Time:       timeStr,
+	}
+	rawRec := PresenceRecord{
+		Key:        key,
+		CourseName: c.CourseName(),
+		Dosen:      c.Dosen,
+		Time:       timeStr,
+	}
+	if err := s.state.AddRecord(rawRec, rec); err != nil {
+		slog.Error("Failed to persist presence state", "course", c.CourseName(), "error", err)
+		return err
+	}
+	if s.academic != nil {
+		s.academic.InvalidateAttendanceCache()
+	}
+
+	respText := msg
+	if s.academic != nil {
+		if attendees, _, total, rErr := s.academic.GetAttendanceRoster(ctx, c, key); rErr == nil && len(attendees) > 0 {
+			if total > 0 {
+				respText = fmt.Sprintf("%s (%d/%d hadir)", msg, len(attendees), total)
+			} else {
+				respText = fmt.Sprintf("%s (%d hadir)", msg, len(attendees))
+			}
+		}
+	}
+	if s.notifier != nil {
+		_ = s.notifier.NotifyPresenceSuccess(ctx, c.CourseName(), c.Dosen, key, respText)
+	}
+	return nil
+}
+
+func (s *Scanner) scanPlanSchedule(ctx context.Context, tahun, semester int) ([]ScheduleItem, bool) {
+	items, err := withAuthRetry(ctx, s.auth, func() ([]ScheduleItem, error) {
+		return s.academic.GetSchedule(ctx, tahun, semester)
+	})
+	if err != nil {
+		// Unknown windows: use the background interval so a broken schedule
+		// endpoint cannot trigger full-course scans every active cycle.
+		slog.Warn("Failed to get schedule for scan plan, falling back to background interval", "error", err)
+		return nil, false
+	}
+	return items, true
 }
 
 func (s *Scanner) computeScanPlan(ctx context.Context, now time.Time) ScanPlan {
@@ -551,29 +403,20 @@ func (s *Scanner) computeScanPlan(ctx context.Context, now time.Time) ScanPlan {
 		return NextScanPlan(now, nil)
 	}
 
-	tahun, semester, err := s.courses.ActivePeriod(ctx)
-	if errors.Is(err, ErrUnauthorized) && s.auth != nil {
-		s.auth.MarkSessionExpired()
-		if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-			tahun, semester, err = s.courses.ActivePeriod(ctx)
-		}
+	type period struct {
+		tahun, semester int
 	}
+	p, err := withAuthRetry(ctx, s.auth, func() (period, error) {
+		tahun, semester, err := s.courses.ActivePeriod(ctx)
+		return period{tahun, semester}, err
+	})
 	if err != nil {
 		slog.Warn("Failed to get active period for scan plan", "error", err)
 		return NextScanPlan(now, nil)
 	}
 
-	items, err := s.academic.GetSchedule(ctx, tahun, semester)
-	if errors.Is(err, ErrUnauthorized) && s.auth != nil {
-		s.auth.MarkSessionExpired()
-		if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-			items, err = s.academic.GetSchedule(ctx, tahun, semester)
-		}
-	}
-	if err != nil {
-		// Unknown windows: use the background interval so a broken schedule
-		// endpoint cannot trigger full-course scans every active cycle.
-		slog.Warn("Failed to get schedule for scan plan, falling back to background interval", "error", err)
+	items, ok := s.scanPlanSchedule(ctx, p.tahun, p.semester)
+	if !ok {
 		return ScanPlan{
 			Interval: BackgroundInterval,
 			Courses:  nil,
@@ -581,13 +424,9 @@ func (s *Scanner) computeScanPlan(ctx context.Context, now time.Time) ScanPlan {
 		}
 	}
 
-	courses, err := s.courses.GetCourses(ctx)
-	if errors.Is(err, ErrUnauthorized) && s.auth != nil {
-		s.auth.MarkSessionExpired()
-		if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-			courses, err = s.courses.GetCourses(ctx)
-		}
-	}
+	courses, err := withAuthRetry(ctx, s.auth, func() ([]Course, error) {
+		return s.courses.GetCourses(ctx)
+	})
 	if err != nil {
 		slog.Warn("Failed to get courses for scan plan", "error", err)
 		return NextScanPlan(now, nil)
@@ -684,17 +523,9 @@ func (s *Scanner) handleScanSuccess(ctx context.Context) {
 	}
 }
 
+// isAuthFailure reports whether err stems from expired or invalid credentials.
+// Auth endpoints wrap their failures in ErrUnauthorized (see unauthorizedStatus),
+// so detection relies on errors.Is rather than string matching.
 func isAuthFailure(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, ErrUnauthorized) {
-		return true
-	}
-	errStr := strings.ToLower(err.Error())
-	return strings.Contains(errStr, "401") ||
-		strings.Contains(errStr, "403") ||
-		strings.Contains(errStr, "unauthorized") ||
-		strings.Contains(errStr, "kredensial") ||
-		strings.Contains(errStr, "token validation failed")
+	return errors.Is(err, ErrUnauthorized)
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -46,12 +47,12 @@ func (n *NotificationItem) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (am *AcademicManager) addProcessedNotifLocked(id string) bool {
+func (am *AcademicManager) addProcessedNotifLocked(id string) {
 	if am.processedNotifIDs == nil {
 		am.processedNotifIDs = make(map[string]struct{})
 	}
 	if _, exists := am.processedNotifIDs[id]; exists {
-		return false
+		return
 	}
 	if len(am.processedNotifQueue) < maxNotifHistory {
 		am.processedNotifQueue = append(am.processedNotifQueue, id)
@@ -62,7 +63,6 @@ func (am *AcademicManager) addProcessedNotifLocked(id string) bool {
 		am.notifHead = (am.notifHead + 1) % maxNotifHistory
 	}
 	am.processedNotifIDs[id] = struct{}{}
-	return true
 }
 
 func (am *AcademicManager) fetchUnreadNotifications(ctx context.Context) ([]NotificationItem, error) {
@@ -95,41 +95,67 @@ func (am *AcademicManager) fetchUnreadNotifications(ctx context.Context) ([]Noti
 		return nil, fmt.Errorf("decode unread count: %w", err)
 	}
 
-	if parseCount(countData.Jumlah) <= 0 {
+	count, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(countData.Jumlah)))
+	if err != nil || count < 0 {
+		return nil, errors.New("invalid unread count")
+	}
+	if count == 0 {
 		return nil, nil
 	}
 
 	notifURL := fmt.Sprintf("%s/api/notifikasi/mahasiswa?filterNotif=SEMUA", am.baseURL)
-	reqNotif, err := http.NewRequestWithContext(ctx, http.MethodGet, notifURL, nil)
+	return fetchList[NotificationItem](ctx, am.client, notifURL, "notifications")
+}
+
+type notificationHistory struct {
+	IDs         []string
+	PendingRead map[string]bool
+}
+
+func (am *AcademicManager) LoadNotificationHistory(path string) error {
+	am.notifMu.Lock()
+	defer am.notifMu.Unlock()
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	am.notifPath = path
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("create fetch notifications req: %w", err)
+		return err
 	}
+	var history notificationHistory
+	if err := json.Unmarshal(data, &history); err != nil {
+		return err
+	}
+	for _, id := range history.IDs {
+		am.addProcessedNotifLocked(id)
+	}
+	am.pendingRead = history.PendingRead
+	am.pendingReads.Store(int64(len(am.pendingRead)))
+	am.notifBaselineDone = true
+	return nil
+}
 
-	respNotif, err := am.client.Do(reqNotif)
+func (am *AcademicManager) saveNotificationHistory() error {
+	if am.notifPath == "" {
+		return nil
+	}
+	ids := am.processedNotifQueue
+	if am.notifHead != 0 {
+		ids = append(append([]string{}, ids[am.notifHead:]...), ids[:am.notifHead]...)
+	}
+	data, err := json.Marshal(notificationHistory{ids, am.pendingRead})
 	if err != nil {
-		return nil, fmt.Errorf("fetch notifications: %w", err)
+		return err
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(respNotif.Body, 4096))
-		_ = respNotif.Body.Close()
-	}()
-
-	if respNotif.StatusCode == http.StatusUnauthorized {
-		return nil, ErrUnauthorized
-	}
-	if respNotif.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch notifications failed: HTTP %d", respNotif.StatusCode)
-	}
-
-	var items []NotificationItem
-	if err := json.NewDecoder(io.LimitReader(respNotif.Body, 512*1024)).Decode(&items); err != nil {
-		return nil, fmt.Errorf("decode notifications: %w", err)
-	}
-
-	return items, nil
+	return writeFileAtomic(am.notifPath, data)
 }
 
 func (am *AcademicManager) InitNotificationBaseline(ctx context.Context) error {
+	am.notifMu.Lock()
+	defer am.notifMu.Unlock()
 	items, err := am.fetchUnreadNotifications(ctx)
 	if err != nil {
 		return err
@@ -147,58 +173,91 @@ func (am *AcademicManager) InitNotificationBaseline(ctx context.Context) error {
 		}
 		am.addProcessedNotifLocked(item.IDNotifikasi)
 	}
+	if err := am.saveNotificationHistory(); err != nil {
+		return err
+	}
 	am.notifBaselineDone = true
 	return nil
 }
 
 func (am *AcademicManager) PollNotifications(
 	ctx context.Context,
-	onPresenceNotif func(keterangan string),
-	onTaskNotif func(keterangan string),
-	onOtherNotif func(kode, keterangan string),
+	onPresenceNotif func(context.Context, string) error,
+	onTaskNotif func(context.Context, string) error,
+	onOtherNotif func(context.Context, string, string) error,
 ) error {
+	am.notifMu.Lock()
+	defer am.notifMu.Unlock()
+	if am.pendingRead == nil {
+		am.pendingRead = make(map[string]bool)
+	}
 	items, err := am.fetchUnreadNotifications(ctx)
-	if err != nil || len(items) == 0 {
+	if err != nil {
 		return err
 	}
-
+	var failures []error
 	for _, item := range items {
-		if strings.TrimSpace(item.IDNotifikasi) == "" {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		id := item.IDNotifikasi
+		if id == "" || (item.Status != nil && parseCount(item.Status) != 1) {
 			continue
 		}
-		if item.Status != nil && parseCount(item.Status) != 1 {
+		am.mu.RLock()
+		_, seen := am.processedNotifIDs[id]
+		am.mu.RUnlock()
+		if seen || am.pendingRead[id] {
 			continue
 		}
-
-		am.mu.Lock()
-		isNew := am.addProcessedNotifLocked(item.IDNotifikasi)
-		am.mu.Unlock()
-		if !isNew {
-			continue
-		}
-
-		_ = am.markNotificationRead(ctx, item.IDNotifikasi)
-
 		kode := strings.ToUpper(strings.TrimSpace(item.KodeNotifikasi))
+		var sendErr error
 		switch {
 		case strings.Contains(kode, "PRESENSI"):
 			if onPresenceNotif != nil {
-				onPresenceNotif(item.Keterangan)
+				sendErr = onPresenceNotif(ctx, item.Keterangan)
 			}
 		case strings.Contains(kode, "TUGAS"):
-			if onTaskNotif != nil {
-				onTaskNotif(item.Keterangan)
+			if onTaskNotif == nil {
+				continue
 			}
+			sendErr = onTaskNotif(ctx, item.Keterangan)
 		default:
-			if onOtherNotif != nil {
-				onOtherNotif(item.KodeNotifikasi, item.Keterangan)
-			} else {
-				slog.Debug("Unhandled notification code", "kode", item.KodeNotifikasi, "keterangan", item.Keterangan)
+			if onOtherNotif == nil {
+				continue
 			}
+			sendErr = onOtherNotif(ctx, item.KodeNotifikasi, item.Keterangan)
+		}
+		if sendErr != nil {
+			failures = append(failures, sendErr)
+			continue
+		}
+		am.mu.Lock()
+		am.addProcessedNotifLocked(id)
+		am.mu.Unlock()
+		am.pendingRead[id] = true
+		am.pendingReads.Store(int64(len(am.pendingRead)))
+		if err := am.saveNotificationHistory(); err != nil {
+			return err
 		}
 	}
-
-	return nil
+	if len(am.pendingRead) > 0 {
+		for id := range am.pendingRead {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := am.markNotificationRead(ctx, id); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			delete(am.pendingRead, id)
+			am.pendingReads.Store(int64(len(am.pendingRead)))
+		}
+		if err := am.saveNotificationHistory(); err != nil {
+			return err
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func (am *AcademicManager) markNotificationRead(ctx context.Context, id string) error {
@@ -218,6 +277,9 @@ func (am *AcademicManager) markNotificationRead(ctx context.Context, id string) 
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return unauthorizedStatus(resp.StatusCode, "mark notification read: HTTP %d", resp.StatusCode)
+	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
 }
@@ -226,30 +288,12 @@ func (am *AcademicManager) StartNotificationPoller(
 	ctx context.Context,
 	interval time.Duration,
 	ensureAuth func(ctx context.Context) error,
-	onPresenceNotif func(keterangan string),
-	onTaskNotif func(keterangan string),
-	onOtherNotif func(kode, keterangan string),
+	onPresenceNotif func(context.Context, string) error,
+	onTaskNotif func(context.Context, string) error,
+	onOtherNotif func(context.Context, string, string) error,
 ) {
 	if interval <= 0 {
 		interval = 30 * time.Second
-	}
-
-	ensureBaseline := func(pollCtx context.Context) error {
-		am.mu.RLock()
-		done := am.notifBaselineDone
-		am.mu.RUnlock()
-		if done {
-			return nil
-		}
-		err := am.InitNotificationBaseline(pollCtx)
-		if errors.Is(err, ErrUnauthorized) && ensureAuth != nil {
-			if reErr := ensureAuth(pollCtx); reErr == nil {
-				err = am.InitNotificationBaseline(pollCtx)
-			} else {
-				err = reErr
-			}
-		}
-		return err
 	}
 
 	poll := func() {
@@ -260,24 +304,21 @@ func (am *AcademicManager) StartNotificationPoller(
 		baselineDone := am.notifBaselineDone
 		am.mu.RUnlock()
 
-		if !baselineDone {
-			if err := ensureBaseline(pollCtx); err != nil {
-				if !errors.Is(err, context.Canceled) {
-					slog.Warn("Notification poller baseline cycle failed", "error", err)
-				}
+		run := func() error {
+			if !baselineDone {
+				return am.InitNotificationBaseline(pollCtx)
 			}
-			return
+			return am.PollNotifications(pollCtx, onPresenceNotif, onTaskNotif, onOtherNotif)
 		}
-
-		err := am.PollNotifications(pollCtx, onPresenceNotif, onTaskNotif, onOtherNotif)
+		err := run()
 		if errors.Is(err, ErrUnauthorized) && ensureAuth != nil {
-			if reErr := ensureAuth(pollCtx); reErr == nil {
-				err = am.PollNotifications(pollCtx, onPresenceNotif, onTaskNotif, onOtherNotif)
-			} else {
-				err = reErr
+			if err = ensureAuth(pollCtx); err == nil {
+				err = run()
 			}
 		}
-		if err != nil && !errors.Is(err, context.Canceled) {
+		if err == nil {
+			am.lastPoll.Store(time.Now().Unix())
+		} else if !errors.Is(err, context.Canceled) {
 			slog.Warn("Notification poller cycle failed", "error", err)
 		}
 	}

@@ -2,59 +2,48 @@ package ethol
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"html"
 	"strings"
 	"time"
 )
 
-func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd string) string {
+func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd, args string) string {
 	devLog("Handling Telegram command", "cmd", cmd)
+	if s.presence == nil {
+		switch cmd {
+		case "/pause", "/resume", "/today", "/check":
+			return "⚠️ <b>Auto-presensi tidak aktif.</b>"
+		}
+	}
 	switch cmd {
 	case "/ping":
 		return "🏓 Pong!"
 
 	case "/help", "/start":
+		title := "Ethold Bot"
+		extra := "• /check - Jalankan scanning presensi sekarang\n• /presensi_kelas - Daftar kehadiran sesi aktif\n• /today - Presensi hari ini\n• /pause - Jeda pemindaian\n• /resume - Lanjutkan pemindaian\n"
 		if s.presence == nil {
-			return "🤖 <b>ETHOL Bot (Info Akademik)</b>\n\n" +
-				"Perintah yang tersedia:\n" +
-				"• /status - Status daemon dan sistem\n" +
-				"• /debug - Diagnostik sistem dan informasi debug\n" +
-				"• /courses - Daftar mata kuliah yang terdaftar\n" +
-				"• /jadwal - Jadwal perkuliahan hari ini & minggu ini\n" +
-				"• /ujian - Jadwal ujian online (UTS & UAS)\n" +
-				"• /tugas - Daftar tugas perkuliahan aktif\n" +
-				"• /materi - Materi & dokumen perkuliahan\n" +
-				"• /pengumuman - Pengumuman resmi kampus\n" +
-				"• /presensi_kelas - Daftar kehadiran sesi presensi aktif\n" +
-				"• /rekap - Rekap kehadiran semester aktif\n" +
-				"• /export - Unduh rekap kehadiran sebagai CSV\n" +
-				"• /whoami - Informasi akun ETHOL yang terhubung\n" +
-				"• /relogin - Perbarui sesi login CAS\n" +
-				"• /ping - Cek koneksi bot\n" +
-				"• /help - Tampilkan pesan bantuan"
+			title = "ETHOL Bot (Info Akademik)"
+			extra = ""
 		}
-		return "🤖 <b>Ethold Bot</b>\n\n" +
+		return "🤖 <b>" + title + "</b>\n\n" +
 			"Perintah yang tersedia:\n" +
-			"• /status - Status daemon dan scanner\n" +
+			"• /status - Status daemon dan sistem\n" +
 			"• /debug - Diagnostik sistem dan informasi debug\n" +
-			"• /check - Jalankan scanning presensi sekarang\n" +
 			"• /courses - Daftar mata kuliah yang terdaftar\n" +
 			"• /jadwal - Jadwal perkuliahan hari ini & minggu ini\n" +
 			"• /ujian - Jadwal ujian online (UTS & UAS)\n" +
 			"• /tugas - Daftar tugas perkuliahan aktif\n" +
 			"• /materi - Materi & dokumen perkuliahan\n" +
 			"• /pengumuman - Pengumuman resmi kampus\n" +
-			"• /presensi_kelas - Daftar kehadiran sesi presensi aktif\n" +
 			"• /rekap - Rekap kehadiran semester aktif\n" +
 			"• /export - Unduh rekap kehadiran sebagai CSV\n" +
+			"• /reminder - Atur reminder kelas, tugas, dan digest\n" +
 			"• /whoami - Informasi akun ETHOL yang terhubung\n" +
-			"• /today - Presensi yang tercatat hari ini\n" +
 			"• /relogin - Perbarui sesi login CAS\n" +
-			"• /pause - Pause scanning otomatis\n" +
-			"• /resume - Lanjutkan scanning otomatis\n" +
-			"• /ping - Cek koneksi bot\n" +
+
+			extra + "• /ping - Cek koneksi bot\n" +
 			"• /help - Tampilkan pesan bantuan"
 
 	case "/status":
@@ -115,16 +104,10 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd string) string 
 		return s.handleDebug(ctx)
 
 	case "/pause":
-		if s.presence == nil {
-			return "⚠️ <b>Auto-presensi tidak aktif.</b>"
-		}
 		s.paused.Store(true)
 		return "⏸️ <b>Scanning Otomatis Dijeda</b>\nBot tidak akan melakukan scanning secara otomatis. Ketik /resume untuk mengaktifkan kembali."
 
 	case "/resume":
-		if s.presence == nil {
-			return "⚠️ <b>Auto-presensi tidak aktif.</b>"
-		}
 		s.paused.Store(false)
 		return "▶️ <b>Scanning Otomatis Dilanjutkan</b>\nBot akan kembali melakukan scanning sesuai jadwal."
 
@@ -132,7 +115,7 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd string) string 
 		user := s.auth.User()
 		if user == nil {
 			if err := s.auth.EnsureSession(ctx); err != nil {
-				return fmt.Sprintf("❌ <b>Gagal Mendapatkan Profil:</b> %s", html.EscapeString(err.Error()))
+				return fmt.Sprintf("❌ <b>Gagal Mendapatkan Profil:</b> %s", html.EscapeString(errorText(err)))
 			}
 			user = s.auth.User()
 		}
@@ -153,15 +136,9 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd string) string 
 		loadCourses := func() ([]Course, error) {
 			return s.courses.GetCourses(ctx)
 		}
-		courses, err := loadCourses()
-		if errors.Is(err, ErrUnauthorized) {
-			s.auth.MarkSessionExpired()
-			if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-				courses, err = loadCourses()
-			}
-		}
+		courses, err := withAuthRetry(ctx, s.auth, loadCourses)
 		if err != nil {
-			return fmt.Sprintf("❌ <b>Gagal Mengambil Mata Kuliah:</b> %s", html.EscapeString(err.Error()))
+			return fmt.Sprintf("❌ <b>Gagal Mengambil Mata Kuliah:</b> %s", html.EscapeString(errorText(err)))
 		}
 		if len(courses) == 0 {
 			return "ℹ️ Tidak ada mata kuliah terdaftar."
@@ -175,7 +152,7 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd string) string 
 		return strings.TrimRight(b.String(), "\n")
 
 	case "/today":
-		if s.presence == nil || s.state == nil {
+		if s.state == nil {
 			return "⚠️ <b>Auto-presensi tidak aktif.</b>"
 		}
 		todayStr := TodayDate(NowWIB())
@@ -205,9 +182,6 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd string) string 
 		return strings.TrimRight(b.String(), "\n")
 
 	case "/check":
-		if s.presence == nil {
-			return "⚠️ <b>Auto-presensi tidak aktif.</b>"
-		}
 		s.statusMu.RLock()
 		lastTime := s.lastScanTime
 		s.statusMu.RUnlock()
@@ -219,257 +193,17 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd string) string 
 			return "⏳ <b>Pemindaian Sedang Berlangsung</b>\nDaemon sedang menjalankan pemindaian presensi. Harap tunggu hingga selesai."
 		}
 		if err != nil {
-			return fmt.Sprintf("❌ <b>Pemindaian Gagal:</b> %s", html.EscapeString(err.Error()))
+			return fmt.Sprintf("❌ <b>Pemindaian Gagal:</b> %s", html.EscapeString(errorText(err)))
 		}
 		if attended > 0 {
 			return fmt.Sprintf("🎉 <b>Pemindaian Selesai!</b>\nBerhasil mencatat %d presensi baru.", attended)
 		}
 		return "✅ <b>Pemindaian Selesai!</b>\nTidak ada presensi aktif baru yang ditemukan."
 
-	case "/jadwal":
-		if s.academic == nil {
-			return "❌ Fitur jadwal akademik tidak tersedia."
-		}
-		loadJadwal := func() (string, error) {
-			tahun, semester, err := s.courses.ActivePeriod(ctx)
-			if err != nil {
-				return "", err
-			}
-			return s.academic.FormatScheduleText(ctx, NowWIB(), tahun, semester)
-		}
-		msg, err := loadJadwal()
-		if errors.Is(err, ErrUnauthorized) {
-			s.auth.MarkSessionExpired()
-			if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-				msg, err = loadJadwal()
-			}
-		}
-		if err != nil {
-			return fmt.Sprintf("❌ <b>Gagal Mengambil Jadwal:</b> %s", html.EscapeString(err.Error()))
-		}
-		return msg
-
-	case "/ujian":
-		if s.academic == nil {
-			return "❌ Fitur jadwal ujian tidak tersedia."
-		}
-		loadUjian := func() (string, error) {
-			tahun, semester, err := s.courses.ActivePeriod(ctx)
-			if err != nil {
-				return "", err
-			}
-			return s.academic.FormatExamsText(ctx, tahun, semester)
-		}
-		msg, err := loadUjian()
-		if errors.Is(err, ErrUnauthorized) {
-			s.auth.MarkSessionExpired()
-			if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-				msg, err = loadUjian()
-			}
-		}
-		if err != nil {
-			return fmt.Sprintf("❌ <b>Gagal Mengambil Jadwal Ujian:</b> %s", html.EscapeString(err.Error()))
-		}
-		return msg
-
-	case "/tugas":
-		if s.academic == nil {
-			return "❌ Fitur tugas akademik tidak tersedia."
-		}
-		loadTugas := func() (string, error) {
-			courses, err := s.courses.GetCourses(ctx)
-			if err != nil {
-				return "", err
-			}
-			return s.academic.FormatTasksText(ctx, courses)
-		}
-		msg, err := loadTugas()
-		if errors.Is(err, ErrUnauthorized) {
-			s.auth.MarkSessionExpired()
-			if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-				msg, err = loadTugas()
-			}
-		}
-		if err != nil {
-			return fmt.Sprintf("❌ <b>Gagal Mengambil Tugas:</b> %s", html.EscapeString(err.Error()))
-		}
-		return msg
-
-	case "/materi":
-		if s.academic == nil {
-			return "❌ Fitur materi kuliah tidak tersedia."
-		}
-		loadMateri := func() (string, error) {
-			courses, err := s.courses.GetCourses(ctx)
-			if err != nil {
-				return "", err
-			}
-			return s.academic.FormatMaterialsText(ctx, courses)
-		}
-		msg, err := loadMateri()
-		if errors.Is(err, ErrUnauthorized) {
-			s.auth.MarkSessionExpired()
-			if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-				msg, err = loadMateri()
-			}
-		}
-		if err != nil {
-			return fmt.Sprintf("❌ <b>Gagal Mengambil Materi:</b> %s", html.EscapeString(err.Error()))
-		}
-		return msg
-
-	case "/pengumuman":
-		if s.academic == nil {
-			return "❌ Fitur pengumuman kampus tidak tersedia."
-		}
-		loadPengumuman := func() (string, error) {
-			return s.academic.FormatAnnouncementsText(ctx)
-		}
-		msg, err := loadPengumuman()
-		if errors.Is(err, ErrUnauthorized) {
-			s.auth.MarkSessionExpired()
-			if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-				msg, err = loadPengumuman()
-			}
-		}
-		if err != nil {
-			return fmt.Sprintf("❌ <b>Gagal Mengambil Pengumuman:</b> %s", html.EscapeString(err.Error()))
-		}
-		return msg
-
-	case "/presensi_kelas":
-		if s.academic == nil || s.presence == nil {
-			return "❌ Fitur presensi kelas tidak tersedia."
-		}
-		s.cmdState.mu.Lock()
-		if !s.cmdState.lastRosterTime.IsZero() {
-			if time.Since(s.cmdState.lastRosterTime) < 20*time.Second && s.cmdState.lastRosterMsg != "" {
-				cachedMsg := s.cmdState.lastRosterMsg
-				s.cmdState.mu.Unlock()
-				return cachedMsg
-			}
-			s.cmdState.lastRosterMsg = ""
-		}
-		s.cmdState.mu.Unlock()
-
-		loadRoster := func() (string, error) {
-			courses, err := s.courses.GetCourses(ctx)
-			if err != nil {
-				return "", err
-			}
-			var activeReports []string
-			for _, c := range courses {
-				key, open, checkErr := s.presence.CheckCourse(ctx, c)
-				if checkErr == nil && open && key != "" {
-					attendees, absentees, total, rErr := s.academic.GetAttendanceRoster(ctx, c, key)
-					if rErr == nil {
-						activeReports = append(activeReports, FormatRosterText(c, key, attendees, absentees, total))
-					}
-				}
-			}
-			if len(activeReports) == 0 {
-				return "ℹ️ <b>Presensi Kelas:</b>\nTidak ada sesi presensi yang sedang aktif saat ini.", nil
-			}
-			return strings.Join(activeReports, "\n\n───────────────\n\n"), nil
-		}
-		msg, err := loadRoster()
-		if errors.Is(err, ErrUnauthorized) {
-			s.auth.MarkSessionExpired()
-			if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-				msg, err = loadRoster()
-			}
-		}
-		if err != nil {
-			return fmt.Sprintf("❌ <b>Gagal Mengambil Presensi Kelas:</b> %s", html.EscapeString(err.Error()))
-		}
-		s.cmdState.mu.Lock()
-		s.cmdState.lastRosterTime = time.Now()
-		s.cmdState.lastRosterMsg = msg
-		s.cmdState.mu.Unlock()
-		return msg
-
-	case "/rekap":
-		if s.academic == nil {
-			return "❌ Fitur rekap presensi tidak tersedia."
-		}
-		loadRekap := func() (string, error) {
-			user := s.auth.User()
-			if user == nil {
-				if err := s.auth.EnsureSession(ctx); err != nil {
-					return "", err
-				}
-				user = s.auth.User()
-			}
-			studentID := 0
-			if user != nil {
-				studentID = user.Nomor
-			}
-			courses, err := s.courses.GetCourses(ctx)
-			if err != nil {
-				return "", err
-			}
-			tahun, semester, err := s.courses.ActivePeriod(ctx)
-			if err != nil {
-				return "", err
-			}
-			return s.academic.FormatAttendanceStatsText(ctx, NowWIB(), tahun, semester, studentID, courses)
-		}
-		msg, err := loadRekap()
-		if errors.Is(err, ErrUnauthorized) {
-			s.auth.MarkSessionExpired()
-			if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-				msg, err = loadRekap()
-			}
-		}
-		if err != nil {
-			return fmt.Sprintf("❌ <b>Gagal Mengambil Rekap:</b> %s", html.EscapeString(err.Error()))
-		}
-		return msg
-
-	case "/export":
-		if s.academic == nil {
-			return "❌ Fitur ekspor rekap tidak tersedia."
-		}
-		if s.notifier == nil {
-			return "❌ Telegram tidak dikonfigurasi."
-		}
-		loadExport := func() (string, error) {
-			user := s.auth.User()
-			if user == nil {
-				if err := s.auth.EnsureSession(ctx); err != nil {
-					return "", err
-				}
-				user = s.auth.User()
-			}
-			studentID := 0
-			if user != nil {
-				studentID = user.Nomor
-			}
-			courses, err := s.courses.GetCourses(ctx)
-			if err != nil {
-				return "", err
-			}
-			tahun, semester, err := s.courses.ActivePeriod(ctx)
-			if err != nil {
-				return "", err
-			}
-			return s.academic.FormatAttendanceCSV(ctx, NowWIB(), tahun, semester, studentID, courses)
-		}
-		csvText, err := loadExport()
-		if errors.Is(err, ErrUnauthorized) {
-			s.auth.MarkSessionExpired()
-			if reErr := s.auth.EnsureSession(ctx); reErr == nil {
-				csvText, err = loadExport()
-			}
-		}
-		if err != nil {
-			return fmt.Sprintf("❌ <b>Gagal Ekspor Rekap:</b> %s", html.EscapeString(err.Error()))
-		}
-		filename := fmt.Sprintf("rekap_presensi_%s.csv", NowWIB().Format("2006-01-02"))
-		if err := s.notifier.SendDocument(ctx, filename, []byte(csvText), "📊 Rekap presensi semester aktif", s.notifier.commandThreadID); err != nil {
-			return fmt.Sprintf("❌ <b>Gagal Mengirim CSV:</b> %s", html.EscapeString(err.Error()))
-		}
-		return "✅ <b>Rekap presensi dikirim sebagai CSV.</b>"
+	case "/jadwal", "/ujian", "/tugas", "/materi", "/pengumuman", "/presensi_kelas", "/rekap", "/export":
+		return s.academicCommand(ctx, cmd)
+	case "/reminder":
+		return s.handleReminderCommand(args)
 
 	case "/relogin":
 		s.cmdState.mu.Lock()
@@ -482,7 +216,7 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd string) string 
 
 		user, err := s.auth.Relogin(ctx)
 		if err != nil {
-			return fmt.Sprintf("❌ <b>Relogin Gagal:</b> %s", html.EscapeString(err.Error()))
+			return fmt.Sprintf("❌ <b>Relogin Gagal:</b> %s", html.EscapeString(errorText(err)))
 		}
 		s.cmdState.mu.Lock()
 		s.cmdState.lastRelogin = time.Now()
@@ -521,7 +255,7 @@ func (s *Scanner) formatScanMode(inWindow bool) string {
 
 func formatScanOutcome(err error, attended int) string {
 	if err != nil {
-		return fmt.Sprintf("❌ Gagal (%s)", html.EscapeString(err.Error()))
+		return fmt.Sprintf("❌ Gagal (%s)", html.EscapeString(errorText(err)))
 	}
 	return fmt.Sprintf("✅ Berhasil (%d sesi baru)", attended)
 }

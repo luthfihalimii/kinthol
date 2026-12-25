@@ -160,6 +160,11 @@ func TestPresenceSubmitSuccessClassification(t *testing.T) {
 		body   map[string]any
 		wantOK bool
 	}{
+		{"empty", map[string]any{}, false},
+		{"http status alone", map[string]any{"status": 200}, false},
+		{"false only", map[string]any{"sukses": false}, false},
+		{"negative", map[string]any{"pesan": "Presensi tidak berhasil"}, false},
+		{"contradictory", map[string]any{"sukses": false, "pesan": "Berhasil"}, false},
 		{"explicit sukses true", map[string]any{"sukses": true, "pesan": "ok"}, true},
 		{"already recorded", map[string]any{"sukses": false, "pesan": "Presensi sudah pernah dilakukan"}, true},
 		{"berhasil with tidak", map[string]any{"pesan": "Presensi berhasil, tidak ada kendala"}, true},

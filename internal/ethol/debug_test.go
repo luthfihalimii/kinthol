@@ -75,46 +75,46 @@ func TestScanner_HandleTelegramCommand_Debug(t *testing.T) {
 	scanner := NewScanner(auth, courses, presence, academic, state, notifier, 2)
 
 	// Verify /debug command
-	reply := scanner.HandleTelegramCommand(ctx, "/debug")
+	reply := scanner.HandleTelegramCommand(ctx, "/debug", "")
 
 	// Runtime info checks
 	if !strings.Contains(reply, runtime.Version()) {
-		t.Errorf("expected reply to contain Go version %s, got: %s", runtime.Version(), reply)
+		t.Errorf("unexpected disclosure of Go version %s, got: %s", runtime.Version(), reply)
 	}
 	pidStr := fmt.Sprintf("PID:</b> <code>%d</code>", os.Getpid())
 	if !strings.Contains(reply, pidStr) {
-		t.Errorf("expected reply to contain %s, got: %s", pidStr, reply)
+		t.Errorf("unexpected disclosure of %s, got: %s", pidStr, reply)
 	}
 	if !strings.Contains(reply, "Goroutines:") {
-		t.Errorf("expected reply to contain Goroutines stat, got: %s", reply)
+		t.Errorf("unexpected disclosure of Goroutines stat, got: %s", reply)
 	}
 	if !strings.Contains(reply, "Memory (Alloc):") {
-		t.Errorf("expected reply to contain Memory stats, got: %s", reply)
+		t.Errorf("unexpected disclosure of Memory stats, got: %s", reply)
 	}
 
 	// Scanner / Engine checks
 	if !strings.Contains(reply, "Workers:</b> 2") {
-		t.Errorf("expected reply to contain Workers: 2, got: %s", reply)
+		t.Errorf("unexpected disclosure of Workers: 2, got: %s", reply)
 	}
 	if !strings.Contains(reply, "Status:</b> Aktif") {
-		t.Errorf("expected reply to contain Status: Aktif, got: %s", reply)
+		t.Errorf("unexpected disclosure of Status: Aktif, got: %s", reply)
 	}
 
 	// Storage & Cache checks
-	if !strings.Contains(reply, statePath) {
-		t.Errorf("expected reply to contain state path %s, got: %s", statePath, reply)
+	if strings.Contains(reply, statePath) {
+		t.Errorf("unexpected disclosure of state path %s, got: %s", statePath, reply)
 	}
 	if !strings.Contains(reply, "Courses Cache:</b> 1") {
-		t.Errorf("expected reply to contain Courses Cache: 1, got: %s", reply)
+		t.Errorf("unexpected disclosure of Courses Cache: 1, got: %s", reply)
 	}
 
 	// CAS / User checks
-	if !strings.Contains(reply, "Budi Santoso") || !strings.Contains(reply, "3120600001") {
-		t.Errorf("expected reply to contain user info, got: %s", reply)
+	if strings.Contains(reply, "Budi Santoso") || strings.Contains(reply, "3120600001") {
+		t.Errorf("unexpected disclosure of user info, got: %s", reply)
 	}
 
 	// Verify /help contains /debug
-	helpReply := scanner.HandleTelegramCommand(ctx, "/help")
+	helpReply := scanner.HandleTelegramCommand(ctx, "/help", "")
 	if !strings.Contains(helpReply, "/debug") {
 		t.Errorf("expected /help to mention /debug, got: %s", helpReply)
 	}
@@ -128,7 +128,7 @@ func TestScanner_HandleTelegramCommand_Debug_NilAcademic(t *testing.T) {
 	scanner := NewScanner(nil, nil, nil, nil, state, nil, 1)
 	ctx := context.Background()
 
-	reply := scanner.HandleTelegramCommand(ctx, "/debug")
+	reply := scanner.HandleTelegramCommand(ctx, "/debug", "")
 	if !strings.Contains(reply, "Diagnostik") {
 		t.Errorf("expected debug header even with nil dependencies, got: %s", reply)
 	}

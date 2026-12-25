@@ -195,7 +195,17 @@ func (h *PrettyHandler) appendAttr(buf *bytes.Buffer, groupPrefix string, attr s
 		buf.WriteString(ansiReset)
 	}
 
-	appendValue(buf, attr.Value)
+	switch attr.Key {
+	case "password", "token", "cookie", "session", "secret", "authorization", "ticket":
+		buf.WriteString("[REDACTED]")
+	default:
+		if attr.Value.Kind() == slog.KindAny {
+			if err, ok := attr.Value.Any().(error); ok {
+				attr.Value = slog.StringValue(errorText(err))
+			}
+		}
+		appendValue(buf, attr.Value)
+	}
 }
 
 func appendValue(buf *bytes.Buffer, v slog.Value) {

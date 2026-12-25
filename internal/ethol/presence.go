@@ -20,7 +20,7 @@ type PresenceEngine struct {
 
 func NewPresenceEngine(client *http.Client, baseURL string) *PresenceEngine {
 	if baseURL == "" {
-		baseURL = "https://ethol.pens.ac.id"
+		baseURL = DefaultBaseURL
 	}
 	return &PresenceEngine{
 		client:  client,
@@ -56,6 +56,9 @@ func (pe *PresenceEngine) CheckCourse(ctx context.Context, c Course) (string, bo
 		return "", false, fmt.Errorf("read presence check: %w", err)
 	}
 
+	if !json.Valid(raw) {
+		return "", false, fmt.Errorf("invalid presence response")
+	}
 	key := extractPresenceKey(raw)
 	devLog("Presence checked", "course", c.CourseName(), "raw_len", len(raw), "key_found", key != "")
 	if key != "" {
@@ -113,66 +116,68 @@ func (pe *PresenceEngine) Submit(ctx context.Context, c Course, key string, stud
 	}
 
 	var res presenceSubmitResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&res); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024+1))
+	if err != nil {
+		return "", false, err
+	}
+	if len(body) > 64*1024 {
+		return "", false, fmt.Errorf("oversized submit response")
+	}
+	if err := json.Unmarshal(body, &res); err != nil {
 		return "", false, fmt.Errorf("decode submit response: %w", err)
 	}
 
-	msg := "Berhasil"
+	msg := ""
 	if res.Pesan != nil {
 		msg = fmt.Sprintf("%v", res.Pesan)
 	} else if res.Message != nil {
 		msg = fmt.Sprintf("%v", res.Message)
 	}
 
-	isSuccess := classifyPresenceSuccess(res, msg)
-	devLog("Presence submitted", "course", c.CourseName(), "is_success", isSuccess, "msg", msg)
-
-	return msg, isSuccess, nil
+	result := classifyPresence(res, msg)
+	if msg == "" {
+		msg = string(result)
+	}
+	return msg, result == confirmed || result == alreadyRecorded, nil
 }
 
-// presenceFailureWords mark a response as failed even when it mentions "sudah"
-// (e.g. "kelas sudah ditutup"), preventing false success records.
-var presenceFailureWords = []string{
-	"gagal", "tidak", "belum", "bukan", "error", "invalid",
-	"ditutup", "kadaluarsa", "expired", "salah", "ditolak", "dibatalkan", "batal",
-}
+type presenceResult string
 
-// presenceRecordedWords qualify "sudah" as an idempotent already-recorded result.
-var presenceRecordedWords = []string{
-	"presensi", "absen", "hadir", "dilakukan", "tercatat", "melakukan", "disimpan",
-}
+const (
+	confirmed       presenceResult = "Berhasil"
+	alreadyRecorded presenceResult = "Sudah tercatat"
+	rejected        presenceResult = "Ditolak"
+	unknownPresence presenceResult = "Belum terkonfirmasi"
+)
 
-func containsAny(s string, words []string) bool {
-	for _, w := range words {
-		if strings.Contains(s, w) {
-			return true
+func classifyPresence(res presenceSubmitResponse, msg string) presenceResult {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	lower = strings.TrimSuffix(lower, ", tidak ada kendala")
+	for _, word := range []string{"tidak", "belum", "gagal", "bukan", "error", "invalid", "ditutup", "kadaluarsa", "kedaluwarsa", "expired", "salah", "ditolak", "batal"} {
+		if strings.Contains(lower, word) {
+			return rejected
 		}
 	}
-	return false
-}
-
-// classifyPresenceSuccess trusts explicit API status fields, then falls back to
-// message text. The text fallback requires a success or already-recorded phrase
-// and rejects failure indicators, so an error mentioning "sudah" is not success.
-func classifyPresenceSuccess(res presenceSubmitResponse, msg string) bool {
-	if b, ok := res.Sukses.(bool); ok && b {
-		return true
+	for _, phrase := range []string{"sudah pernah dilakukan", "sudah melakukan presensi", "sudah tercatat", "sudah hadir", "sudah presensi", "sudah absen", "sudah disimpan"} {
+		if strings.Contains(lower, phrase) {
+			return alreadyRecorded
+		}
 	}
-	if b, ok := res.Success.(bool); ok && b {
-		return true
+	if res.Sukses == false || res.Success == false || res.Status == false {
+		return rejected
 	}
-	if s := fmt.Sprintf("%v", res.Status); s == "200" || s == "true" {
-		return true
+	switch res.Status {
+	case nil, true, float64(200), "200", "true":
+	default:
+		return unknownPresence
 	}
-
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "berhasil") {
-		return true
+	if (res.Sukses != nil && res.Sukses != true) || (res.Success != nil && res.Success != true) {
+		return unknownPresence
 	}
-	if containsAny(lower, presenceFailureWords) {
-		return false
+	if res.Sukses == true || res.Success == true || res.Status == true || res.Status == "true" || lower == "berhasil" || strings.HasPrefix(lower, "presensi berhasil") {
+		return confirmed
 	}
-	return strings.Contains(lower, "sudah") && containsAny(lower, presenceRecordedWords)
+	return unknownPresence
 }
 
 // submitWithRetry posts the presence payload, retrying transient gateway errors

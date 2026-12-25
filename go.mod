@@ -1,5 +1,5 @@
 module github.com/repinger/ethold
 
-go 1.27.1
+go 1.27
 
 require golang.org/x/net v0.59.0

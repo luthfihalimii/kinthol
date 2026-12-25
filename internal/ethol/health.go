@@ -3,12 +3,15 @@ package ethol
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 )
 
-func StartHealthServer(ctx context.Context, addr string, scanner *Scanner) error {
+func StartHealthServer(ctx context.Context, addr string, scanner *Scanner, workers *sync.WaitGroup) error {
 	if addr == "" {
 		return nil
 	}
@@ -20,13 +23,16 @@ func StartHealthServer(ctx context.Context, addr string, scanner *Scanner) error
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
 		status := scanner.Status()
 		ready := !status.StartTime.IsZero() && status.User != nil
-		if ready && status.ScanPlan.Interval != 0 && !status.LastScanTime.IsZero() {
+		if ready && scanner.presence != nil && !status.Paused {
 			ready = status.LastScanErr == nil && time.Since(status.LastScanTime) < 30*time.Minute
 		}
+		w.Header().Set("Content-Type", "application/json")
 		if !ready {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
+			"partial_scans": status.PartialScans, "last_notification_poll": status.LastPoll,
+			"failed_notifications": status.FailedNotifications, "pending_submissions": status.PendingSubmissions, "pending_reads": status.PendingReads,
 			"ready": ready, "last_scan": status.LastScanTime,
 			"successful_scans": status.SuccessfulScans, "failed_scans": status.FailedScans,
 			"successful_submits": status.SuccessfulSubmit, "failed_submits": status.FailedSubmit,
@@ -38,13 +44,19 @@ func StartHealthServer(ctx context.Context, addr string, scanner *Scanner) error
 	if err != nil {
 		return err
 	}
-	//nolint:gosec // shutdown must use a fresh context; the daemon context is already cancelled
-	go func() {
+	workers.Go(func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
-	}()
-	go func() { _ = server.Serve(listener) }()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			slog.Warn("Health shutdown failed", "error", err)
+			_ = server.Close()
+		}
+	})
+	workers.Go(func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("Health server failed", "error", err)
+		}
+	})
 	return nil
 }

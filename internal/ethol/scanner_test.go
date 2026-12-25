@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -130,7 +132,7 @@ func TestScannerScanOnce(t *testing.T) {
 	}
 
 	// 3. /today should contain course name, dosen, and key
-	todayReply := scanner.HandleTelegramCommand(ctx, "/today")
+	todayReply := scanner.HandleTelegramCommand(ctx, "/today", "")
 	if !strings.Contains(todayReply, "Algoritma &amp; Pemrograman") || !strings.Contains(todayReply, "Dr. Tech") || !strings.Contains(todayReply, "test-key-501") {
 		t.Errorf("expected /today to contain course name, dosen, and key, got %q", todayReply)
 	}
@@ -370,13 +372,13 @@ func TestScanner_MaterialsAndRosterCommands(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Test /help contains /materi and /presensi_kelas
-	helpResp := scanner.HandleTelegramCommand(ctx, "/help")
+	helpResp := scanner.HandleTelegramCommand(ctx, "/help", "")
 	if !strings.Contains(helpResp, "/materi") || !strings.Contains(helpResp, "/presensi_kelas") {
 		t.Errorf("expected /help to mention /materi and /presensi_kelas, got: %s", helpResp)
 	}
 
 	// 2. Test /materi command
-	materiResp := scanner.HandleTelegramCommand(ctx, "/materi")
+	materiResp := scanner.HandleTelegramCommand(ctx, "/materi", "")
 	if !strings.Contains(materiResp, "Algoritma &amp; Pemrograman") ||
 		!strings.Contains(materiResp, "Bab 1: Dasar Algoritma") ||
 		!strings.Contains(materiResp, "Video Kuliah 1") {
@@ -384,7 +386,7 @@ func TestScanner_MaterialsAndRosterCommands(t *testing.T) {
 	}
 
 	// 3. Test /presensi_kelas command with active class
-	rosterResp := scanner.HandleTelegramCommand(ctx, "/presensi_kelas")
+	rosterResp := scanner.HandleTelegramCommand(ctx, "/presensi_kelas", "")
 	if !strings.Contains(rosterResp, "Algoritma &amp; Pemrograman") ||
 		!strings.Contains(rosterResp, "active-key-501") ||
 		!strings.Contains(rosterResp, "2 / 25 Mahasiswa Hadir") ||
@@ -545,7 +547,7 @@ func TestScanner_StatusFormattingDetails(t *testing.T) {
 	scanner := NewScanner(auth, courses, presence, nil, state, notifier, 2)
 
 	// 1. Initial status before scan or login
-	reply := scanner.HandleTelegramCommand(ctx, "/status")
+	reply := scanner.HandleTelegramCommand(ctx, "/status", "")
 	if !strings.Contains(reply, "Status Sistem") {
 		t.Errorf("expected 'Status Sistem', got: %s", reply)
 	}
@@ -570,7 +572,7 @@ func TestScanner_StatusFormattingDetails(t *testing.T) {
 	scanner.lastAttended = 1
 	scanner.statusMu.Unlock()
 
-	reply = scanner.HandleTelegramCommand(ctx, "/status")
+	reply = scanner.HandleTelegramCommand(ctx, "/status", "")
 	if !strings.Contains(reply, "Hasil:</b> ✅ Berhasil (1 sesi baru)") {
 		t.Errorf("expected success scan result, got: %s", reply)
 	}
@@ -583,7 +585,7 @@ func TestScanner_StatusFormattingDetails(t *testing.T) {
 	scanner.lastScanErr = errors.New("connection timeout")
 	scanner.statusMu.Unlock()
 
-	reply = scanner.HandleTelegramCommand(ctx, "/status")
+	reply = scanner.HandleTelegramCommand(ctx, "/status", "")
 	if !strings.Contains(reply, "Hasil:</b> ❌ Gagal (connection timeout)") {
 		t.Errorf("expected failure scan result, got: %s", reply)
 	}
@@ -606,14 +608,14 @@ func TestScannerAutoPresenceDisabled(t *testing.T) {
 
 	// Gated commands should return disabled message
 	for _, cmd := range []string{"/check", "/pause", "/resume", "/today"} {
-		reply := scanner.HandleTelegramCommand(ctx, cmd)
+		reply := scanner.HandleTelegramCommand(ctx, cmd, "")
 		if !strings.Contains(reply, "Auto-presensi tidak aktif") {
 			t.Errorf("cmd %s: expected disabled notice, got %q", cmd, reply)
 		}
 	}
 
 	// Help should omit presence-specific commands
-	helpReply := scanner.HandleTelegramCommand(ctx, "/help")
+	helpReply := scanner.HandleTelegramCommand(ctx, "/help", "")
 	for _, omitted := range []string{"/check", "/pause", "/resume", "/today"} {
 		if strings.Contains(helpReply, omitted) {
 			t.Errorf("help reply should not contain %s when auto-presence is disabled, got %q", omitted, helpReply)
@@ -627,7 +629,7 @@ func TestScannerAutoPresenceDisabled(t *testing.T) {
 	}
 
 	// Status should indicate auto-presence is disabled
-	statusReply := scanner.HandleTelegramCommand(ctx, "/status")
+	statusReply := scanner.HandleTelegramCommand(ctx, "/status", "")
 	if !strings.Contains(statusReply, "Tidak Aktif") && !strings.Contains(statusReply, "tidak aktif") {
 		t.Errorf("expected status to show inactive auto-presence, got: %s", statusReply)
 	}
@@ -726,6 +728,94 @@ func TestScannerComputeScanPlanUnauthorizedRetry(t *testing.T) {
 	}
 	if len(plan.Courses) == 0 && configCalls.Load() < 2 {
 		t.Errorf("expected plan to succeed with retried active period, got 0 courses and %d config calls", configCalls.Load())
+	}
+}
+
+func TestScannerRetriesPendingSubmissions(t *testing.T) {
+	var (
+		open       atomic.Bool
+		submitFail atomic.Bool
+	)
+	open.Store(true)
+	submitFail.Store(true)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/auth/cas-redirect":
+			http.Redirect(w, r, "/cas/login?service=test", http.StatusFound)
+		case "/cas/login":
+			if r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "text/html")
+				fmt.Fprint(w, `<form id="fm1" action="/cas/login" method="post"><input name="username"/><input name="password"/></form>`)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "ETHOL_SESS", Value: "ok", Path: "/"})
+			http.Redirect(w, r, "/api/auth/validasi-token", http.StatusFound)
+		case "/api/auth/validasi-token":
+			w.Write([]byte(`{"nomor":1001,"nama":"Budi","nipnrp":"3120600001"}`))
+		case "/api/auth/config":
+			json.NewEncoder(w).Encode(map[string]any{"tahun_aktif": 2024, "semester_aktif": 1})
+		case "/api/kuliah":
+			json.NewEncoder(w).Encode([]map[string]any{{"nomor": 501, "jenisSchema": 0, "matakuliah": "Algoritma", "dosen": "Dr. Tech"}})
+		case "/api/presensi/aktif-kuliah":
+			if open.Load() {
+				json.NewEncoder(w).Encode([]map[string]any{{"key": "sess-1"}})
+				return
+			}
+			json.NewEncoder(w).Encode([]map[string]any{})
+		case "/api/presensi/mahasiswa":
+			if submitFail.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"sukses": true, "pesan": "Presensi berhasil"})
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
+
+	client, err := NewHTTPClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	auth := NewAuthManager(client, server.URL, "user", "pass")
+	if _, err := auth.Login(ctx); err != nil {
+		t.Fatal(err)
+	}
+	courses := NewCourseManager(client, server.URL, 10*time.Minute)
+	presence := NewPresenceEngine(client, server.URL)
+	state, err := NewStateManager(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner := NewScanner(auth, courses, presence, nil, state, nil, 1)
+	scanner.minDelay, scanner.maxDelay = 0, 0
+	scanner.minStagger, scanner.maxStagger = 0, 0
+
+	// First cycle: submission fails, so the key is queued.
+	if attended, err := scanner.ScanOnce(ctx); err == nil || attended != 0 {
+		t.Fatalf("first scan attended=%d err=%v, want 0", attended, err)
+	}
+	if got := state.Pending(); len(got) != 1 || got[0].Key != "sess-1" {
+		t.Fatalf("pending after failure = %+v", got)
+	}
+
+	// Second cycle: session closed, but the queued key is retried and succeeds.
+	open.Store(false)
+	submitFail.Store(false)
+	attended, err := scanner.ScanOnce(ctx)
+	if err != nil || attended != 1 {
+		t.Fatalf("retry scan attended=%d err=%v, want 1", attended, err)
+	}
+	if got := state.Pending(); len(got) != 0 {
+		t.Fatalf("pending not cleared after success: %+v", got)
+	}
+	if !state.Has("sess-1") {
+		t.Error("retried presence was not recorded")
 	}
 }
 
@@ -1039,10 +1129,7 @@ func setupMockScannerWith10Courses(tb testing.TB) (*httptest.Server, *Scanner) {
 		}
 	}))
 
-	client, err := NewHTTPClient()
-	if err != nil {
-		tb.Fatal(err)
-	}
+	client := fixtureClient(tb)
 
 	dir := tb.TempDir()
 	statePath := filepath.Join(dir, "state.json")
@@ -1091,7 +1178,7 @@ func TestSoakMemory(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		_, _ = scanner.ScanOnce(ctx)
 		for _, cmd := range commands {
-			_ = scanner.HandleTelegramCommand(ctx, cmd)
+			_ = scanner.HandleTelegramCommand(ctx, cmd, "")
 		}
 	}
 
@@ -1100,26 +1187,52 @@ func TestSoakMemory(t *testing.T) {
 	runtime.ReadMemStats(&mStart)
 	goroutinesStart := runtime.NumGoroutine()
 
-	// Soak run: 100 scan cycles + 100 command cycles
-	for i := 0; i < 100; i++ {
+	var until time.Time
+	if raw := os.Getenv("ETHOL_SOAK_DURATION"); raw != "" {
+		duration, err := time.ParseDuration(raw)
+		if err != nil || duration <= 0 || duration > 72*time.Hour {
+			t.Fatal("ETHOL_SOAK_DURATION must be positive and at most 72h")
+		}
+		until = time.Now().Add(duration)
+	}
+	elapsed := make([]time.Duration, 0, 100)
+	for i := 0; (until.IsZero() && i < 100) || time.Now().Before(until); i++ {
+		start := time.Now()
 		_, err := scanner.ScanOnce(ctx)
 		if err != nil {
 			t.Fatalf("scan error: %v", err)
 		}
 		for _, cmd := range commands {
-			reply := scanner.HandleTelegramCommand(ctx, cmd)
-			if reply == "" {
-				t.Fatalf("empty reply for command %s", cmd)
+			reply := scanner.HandleTelegramCommand(ctx, cmd, "")
+			if reply == "" || strings.HasPrefix(reply, "❌") {
+				t.Fatalf("command %s failed: %s", cmd, reply)
 			}
 		}
+		elapsed = append(elapsed, time.Since(start))
+		if !until.IsZero() {
+			if i%300 == 0 {
+				var sample runtime.MemStats
+				runtime.ReadMemStats(&sample)
+				t.Logf("cycles=%d heap=%d goroutines=%d GC=%d", i+1, sample.HeapAlloc, runtime.NumGoroutine(), sample.NumGC)
+			}
+			time.Sleep(min(time.Second, time.Until(until)))
+		}
 	}
-
+	slices.Sort(elapsed)
+	n := len(elapsed)
+	if n == 0 {
+		t.Fatal("no cycles completed")
+	}
+	t.Logf("cycles=%d p50=%s p95=%s p99=%s", n, elapsed[(n*50-1)/100], elapsed[(n*95-1)/100], elapsed[(n*99-1)/100])
 	runtime.GC()
 	var mEnd runtime.MemStats
 	runtime.ReadMemStats(&mEnd)
 	goroutinesEnd := runtime.NumGoroutine()
 
-	t.Logf("=== SOAK TEST MEMORY REPORT ===")
+	t.Logf("GC cycles=%d", mEnd.NumGC-mStart.NumGC)
+	if goroutinesEnd > goroutinesStart+32 {
+		t.Errorf("goroutines grew from %d to %d", goroutinesStart, goroutinesEnd)
+	}
 	t.Logf("HeapInuse:   start=%d B (%.2f KB), end=%d B (%.2f KB), delta=%+d B",
 		mStart.HeapInuse, float64(mStart.HeapInuse)/1024,
 		mEnd.HeapInuse, float64(mEnd.HeapInuse)/1024,
@@ -1184,5 +1297,39 @@ func TestScanner_NotifyStartup(t *testing.T) {
 	nilScanner := NewScanner(auth, courses, presence, academic, state, nil, 4)
 	if err := nilScanner.NotifyStartup(context.Background(), "v1.0.0"); err != nil {
 		t.Errorf("expected nil error for nil notifier, got: %v", err)
+	}
+}
+
+func TestConcurrentScansReportFailures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("kuliah") == "2" {
+			w.Write([]byte("[]"))
+			return
+		}
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	auth := NewAuthManager(srv.Client(), srv.URL, "", "")
+	auth.user = &UserInfo{Nomor: 1}
+	auth.lastLogin = time.Now()
+	s := NewScanner(auth, nil, NewPresenceEngine(srv.Client(), srv.URL), nil, nil, nil, 2)
+	s.minStagger, s.maxStagger = 0, 0
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			courses := []Course{{Nomor: 1}}
+			want := "semua pemeriksaan"
+			if i%2 != 0 {
+				courses = append(courses, Course{Nomor: 2})
+				want = "sebagian"
+			}
+			if _, err := s.ScanCourses(t.Context(), courses); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("unexpected scan outcome: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if status := s.Status(); status.SuccessfulScans != 0 || status.FailedScans != 12 || status.PartialScans != 6 {
+		t.Fatalf("incorrect counts: %+v", status)
 	}
 }

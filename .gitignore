@@ -2,8 +2,14 @@
 credentials.json
 attended_keys.json
 attended_keys.json.*
+*.reminders.json
 *.session
 *.lock
 /ethold
 *.log
 *.tmp
+
+*.notifications.json
+*.reminders.json.sent
+*.telegram-offset
+.session-*

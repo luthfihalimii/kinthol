@@ -6,14 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 )
 
+// DefaultBaseURL is the production ETHOL base URL. Override with ETHOL_BASE_URL
+// for staging or integration testing.
+const DefaultBaseURL = "https://ethol.pens.ac.id"
+
 type Config struct {
 	Username                string
 	Password                string
+	BaseURL                 string
 	TelegramToken           string
 	TelegramChatID          string
 	TelegramCommandThreadID int64
@@ -136,6 +142,7 @@ func LoadConfig(path string, overrides ...Config) (*Config, error) {
 	cfg := &Config{
 		Username:                resolveValue(override.Username, "ETHOL_EMAIL", env),
 		Password:                resolveValue(override.Password, "ETHOL_PASSWORD", env),
+		BaseURL:                 resolveValue(override.BaseURL, "ETHOL_BASE_URL", env),
 		TelegramToken:           resolveValue(override.TelegramToken, "TELEGRAM_TOKEN", env),
 		TelegramChatID:          resolveValue(override.TelegramChatID, "TELEGRAM_CHAT_ID", env),
 		TelegramCommandThreadID: commandThread,
@@ -165,7 +172,27 @@ func LoadConfig(path string, overrides ...Config) (*Config, error) {
 		}
 	}
 
+	baseURL, err := normalizeBaseURL(resolveValue(override.BaseURL, "ETHOL_BASE_URL", env))
+	if err != nil {
+		return nil, err
+	}
+	cfg.BaseURL = baseURL
+
 	return cfg, nil
+}
+
+// normalizeBaseURL validates the base URL and strips the trailing slash. An
+// empty value falls back to DefaultBaseURL.
+func normalizeBaseURL(raw string) (string, error) {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" {
+		return DefaultBaseURL, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("ETHOL_BASE_URL must be an absolute http(s) URL without credentials, query or fragment")
+	}
+	return raw, nil
 }
 
 func resolveUserIDs(key string, fileEnv map[string]string) ([]int64, error) {

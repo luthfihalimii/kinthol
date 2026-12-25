@@ -198,3 +198,30 @@ func TestAcademicManager_Tasks_DeadlineSortingAndUrgency(t *testing.T) {
 		t.Errorf("expected past deadline badge in text, got:\n%s", txt)
 	}
 }
+
+func TestAcademicFailureIsNotEmpty(t *testing.T) {
+	for _, body := range []string{"500", "null", "[] garbage"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if body == "500" {
+				w.WriteHeader(500)
+			}
+			w.Write([]byte(body))
+		}))
+		am := NewAcademicManager(srv.Client(), srv.URL, 0)
+		if _, err := am.FormatTasksText(t.Context(), []Course{{Nomor: 1}}); err == nil {
+			t.Errorf("accepted tasks %s", body)
+		}
+		if _, err := am.FormatMaterialsText(t.Context(), []Course{{Nomor: 1}}); err == nil {
+			t.Errorf("accepted materials %s", body)
+		}
+		srv.Close()
+	}
+}
+
+func TestDeadlineFormatsWIB(t *testing.T) {
+	for _, raw := range []string{"2026-09-11 08:05 WIB", "11-09-2026 08:05:00 WIB", "2026-09-11T08:05:00", "11-09-2026 08:05"} {
+		if got, ok := parseTaskDeadline(raw); !ok || !got.Equal(time.Date(2026, 9, 11, 8, 5, 0, 0, WIBLocation)) {
+			t.Errorf("deadline %q = %v", raw, got)
+		}
+	}
+}

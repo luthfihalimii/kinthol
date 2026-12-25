@@ -2,14 +2,9 @@ package ethol
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"html"
-	"io"
-	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -26,95 +21,16 @@ type TaskItem struct {
 
 func (am *AcademicManager) fetchTasks(ctx context.Context, c Course) ([]TaskItem, error) {
 	taskURL := fmt.Sprintf("%s/api/tugas?kuliah=%d&jenisSchema=%d", am.baseURL, c.Nomor, c.JenisSchema)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, taskURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create tasks req: %w", err)
-	}
-
-	resp, err := am.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch tasks: %w", err)
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, ErrUnauthorized
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, nil
-	}
-
-	var items []TaskItem
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&items); err != nil {
-		return nil, fmt.Errorf("decode tasks: %w", err)
-	}
-
-	am.mu.Lock()
-	now := time.Now()
-	am.sweepExpiredLocked(now)
-	am.taskCache[c.Nomor] = taskCacheEntry{
-		items:     items,
-		timestamp: now,
-	}
-	am.mu.Unlock()
-
-	return items, nil
+	return cachedList(ctx, am, am.taskCache, courseKey{c.Nomor, c.JenisSchema}, taskURL, "tasks", nil)
 }
 
 func (am *AcademicManager) GetPendingTasks(ctx context.Context, courses []Course) ([]TaskItem, error) {
-	results := make([][]TaskItem, len(courses))
-	var wg sync.WaitGroup
-	var errOnce sync.Once
-	var firstErr error
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	sem := make(chan struct{}, maxAcademicConcurrency)
-taskLoop:
-	for i, c := range courses {
-		am.mu.RLock()
-		entry, cached := am.taskCache[c.Nomor]
-		am.mu.RUnlock()
-
-		if cached && time.Since(entry.timestamp) < am.ttl {
-			results[i] = entry.items
-			continue
-		}
-
-		select {
-		case <-ctx.Done():
-			break taskLoop
-		case sem <- struct{}{}:
-		}
-
-		wg.Add(1)
-		go func(idx int, crs Course) {
-			defer func() {
-				<-sem
-				wg.Done()
-			}()
-			items, err := am.fetchTasks(ctx, crs)
-			if err != nil {
-				errOnce.Do(func() {
-					firstErr = err
-					cancel()
-				})
-				return
-			}
-			results[idx] = items
-		}(i, c)
-	}
-	wg.Wait()
-
-	if firstErr != nil {
-		return nil, firstErr
+	results, err := courseLists(ctx, am, courses, am.taskCache, am.fetchTasks)
+	if err != nil {
+		return nil, err
 	}
 
-	var pending []TaskItem
+	pending := make([]TaskItem, 0, listSize(results))
 	for i, c := range courses {
 		for _, item := range results[i] {
 			if isTaskSubmitted(item.Submission) || isTaskClosed(item.Tutup) {
@@ -160,48 +76,7 @@ func (am *AcademicManager) FormatTasksText(ctx context.Context, courses []Course
 		return "", err
 	}
 
-	if len(tasks) == 0 {
-		return "📝 <b>DAFTAR TUGAS BELUM SELESAI</b>\n\nTidak ada tugas aktif atau semua tugas sudah dikumpulkan! 🎉", nil
-	}
-
-	var sb strings.Builder
-	sb.Grow(len(tasks) * 128)
-	sb.WriteString(fmt.Sprintf("📝 <b>DAFTAR TUGAS BELUM SELESAI (%d)</b>\n\n", len(tasks)))
-
-	now := NowWIB()
-	for i, task := range tasks {
-		badge := ""
-		if dt, ok := parseTaskDeadline(task.Deadline); ok {
-			if now.After(dt) {
-				badge = "⚠️ [LEWAT] "
-			} else if dt.Sub(now) <= 24*time.Hour {
-				badge = "🚨 [SEGERA] "
-			}
-		}
-
-		title := html.EscapeString(task.Title)
-
-		matkul := html.EscapeString(task.CourseName)
-		deadline := task.Deadline
-		if deadline == "" {
-			deadline = "-"
-		}
-		deadline = html.EscapeString(deadline)
-
-		sb.WriteString(fmt.Sprintf("%d. %s<b>%s</b>\n", i+1, badge, title))
-		if matkul != "" {
-			sb.WriteString(fmt.Sprintf("   📚 %s\n", matkul))
-		}
-		sb.WriteString(fmt.Sprintf("   ⏰ Deadline: %s\n", deadline))
-		if task.KuliahID > 0 {
-			sb.WriteString(fmt.Sprintf("   🔗 https://ethol.pens.ac.id/mahasiswa/matakuliah/%d/tugas\n", task.KuliahID))
-		}
-		if i < len(tasks)-1 {
-			sb.WriteString("\n")
-		}
-	}
-
-	return strings.TrimSpace(sb.String()), nil
+	return formatTasksText(tasks), nil
 }
 
 func parseTaskDeadline(s string) (time.Time, bool) {
@@ -209,25 +84,10 @@ func parseTaskDeadline(s string) (time.Time, bool) {
 	if s == "" || s == "-" {
 		return time.Time{}, false
 	}
-	clean := s
-	if strings.HasSuffix(clean, " WIB") {
-		clean = strings.TrimSuffix(clean, " WIB")
-		for _, layout := range []string{"02-01-2006 15:04:05", "02-01-2006 15:04", "2006-01-02 15:04:05", "2006-01-02 15:04"} {
-			if t, err := time.ParseInLocation(layout, clean, WIBLocation); err == nil {
-				return t, true
-			}
-		}
-	}
-	layouts := []string{
-		"02-01-2006 15:04 WIB",
-		"02-01-2006 15:04:05 WIB",
-		"02-01-2006 15:04",
-		"02-01-2006 15:04:05",
-		"2006-01-02 15:04:05",
-		"2006-01-02 15:04",
-		"2006-01-02T15:04:05",
-		"2006-01-02",
-		"02-01-2006",
+	s = strings.TrimSuffix(s, " WIB")
+	layouts := []string{"02-01-2006 15:04", "02-01-2006 15:04:05", "02-01-2006"}
+	if len(s) > 4 && s[4] == '-' {
+		layouts = []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02T15:04:05", "2006-01-02"}
 	}
 	for _, layout := range layouts {
 		if t, err := time.ParseInLocation(layout, s, WIBLocation); err == nil {

@@ -2,8 +2,10 @@ package ethol
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 )
@@ -18,9 +20,10 @@ func TestHealthServerReportsNotReadyBeforeAuthentication(t *testing.T) {
 	_ = probe.Close()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	var workers sync.WaitGroup
+	defer func() { cancel(); workers.Wait() }()
 	scanner := NewScanner(nil, nil, nil, nil, nil, nil, 1)
-	if err := StartHealthServer(ctx, addr, scanner); err != nil {
+	if err := StartHealthServer(ctx, addr, scanner, &workers); err != nil {
 		t.Fatal(err)
 	}
 	client := &http.Client{Timeout: time.Second}
@@ -40,6 +43,18 @@ func TestHealthServerReportsNotReadyBeforeAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	var status map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"pending_reads", "pending_submissions", "failed_notifications", "partial_scans"} {
+		if status[field] != float64(0) {
+			t.Errorf("invalid initial %s: %v", field, status[field])
+		}
+	}
+	if status["ready"] != false || status["last_notification_poll"] == nil {
+		t.Error(status)
+	}
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("ready status = %d, want %d", resp.StatusCode, http.StatusServiceUnavailable)
 	}

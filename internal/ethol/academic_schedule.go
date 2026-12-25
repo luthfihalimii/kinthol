@@ -2,12 +2,7 @@ package ethol
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"html"
-	"io"
-	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,19 +20,10 @@ type ScheduleItem struct {
 }
 
 func (si ScheduleItem) CourseName() string {
-	if si.Matakuliah == nil {
-		if si.Kuliah > 0 {
-			return fmt.Sprintf("Kuliah #%d", si.Kuliah)
-		}
-		return ""
-	}
-	if s, ok := si.Matakuliah.(string); ok && s != "" {
-		return s
+	if name := parseCourseNameVal(si.Matakuliah); name != "" {
+		return name
 	}
 	if m, ok := si.Matakuliah.(map[string]any); ok {
-		if name, ok := m["nama"].(string); ok && name != "" {
-			return name
-		}
 		if name, ok := m["matakuliah"].(string); ok && name != "" {
 			return name
 		}
@@ -73,59 +59,14 @@ func (si ScheduleItem) DayValue() int {
 func (am *AcademicManager) GetSchedule(ctx context.Context, tahun, semester int) ([]ScheduleItem, error) {
 	key := fmt.Sprintf("%d-%d", tahun, semester)
 
-	am.mu.RLock()
-	if entry, ok := am.scheduleCache[key]; ok && time.Since(entry.timestamp) < am.ttl {
-		items := entry.items
-		am.mu.RUnlock()
-		return items, nil
-	}
-	am.mu.RUnlock()
-
 	scheduleURL := fmt.Sprintf("%s/api/jadwal/jadwal-online?tahun=%d&semester=%d", am.baseURL, tahun, semester)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheduleURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create schedule req: %w", err)
-	}
-
-	resp, err := am.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch schedule: %w", err)
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, ErrUnauthorized
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch schedule failed: HTTP %d", resp.StatusCode)
-	}
-
-	var items []ScheduleItem
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&items); err != nil {
-		return nil, fmt.Errorf("decode schedule: %w", err)
-	}
-
-	slices.SortStableFunc(items, func(a, b ScheduleItem) int {
+	return cachedList(ctx, am, am.scheduleCache, key, scheduleURL, "schedule", func(a, b ScheduleItem) int {
 		da, db := a.DayValue(), b.DayValue()
 		if da != db {
 			return da - db
 		}
 		return strings.Compare(a.JamAwal, b.JamAwal)
 	})
-
-	am.mu.Lock()
-	now := time.Now()
-	am.sweepExpiredLocked(now)
-	am.scheduleCache[key] = scheduleCacheEntry{
-		items:     items,
-		timestamp: now,
-	}
-	am.mu.Unlock()
-
-	return items, nil
 }
 
 func matchCourse(item ScheduleItem, courses []Course) *Course {
@@ -237,54 +178,7 @@ func (am *AcademicManager) FormatScheduleText(ctx context.Context, now time.Time
 		return "", err
 	}
 
-	if len(items) == 0 {
-		return "📅 <b>JADWAL PERKULIAHAN</b>\n\nTidak ada jadwal perkuliahan yang ditemukan.", nil
-	}
-
-	nowWIB := now.In(WIBLocation)
-	todayVal := int(nowWIB.Weekday())
-	if todayVal == 0 {
-		todayVal = 7
-	}
-
-	var sb strings.Builder
-	sb.Grow(len(items) * 128)
-	sb.WriteString("📅 <b>JADWAL PERKULIAHAN</b>\n")
-
-	currentDayVal := -1
-	for _, item := range items {
-		dayVal := item.DayValue()
-		if dayVal != currentDayVal {
-			currentDayVal = dayVal
-			dayName := strings.ToUpper(strings.TrimSpace(item.Hari))
-			if dayName == "" {
-				dayName = "LAINNYA"
-			}
-			dayName = html.EscapeString(dayName)
-			if dayVal == todayVal {
-				sb.WriteString(fmt.Sprintf("\n📌 <b>%s (HARI INI)</b>\n", dayName))
-			} else {
-				sb.WriteString(fmt.Sprintf("\n📌 <b>%s</b>\n", dayName))
-			}
-		}
-
-		mk := html.EscapeString(item.CourseName())
-		jamAwal := html.EscapeString(item.JamAwal)
-		jamAkhir := html.EscapeString(item.JamAkhir)
-		ruang := html.EscapeString(item.Ruang)
-		dosen := html.EscapeString(item.Dosen)
-
-		sb.WriteString(fmt.Sprintf("• <b>%s</b>\n  🕒 %s - %s", mk, jamAwal, jamAkhir))
-		if ruang != "" {
-			sb.WriteString(fmt.Sprintf(" | 📍 %s", ruang))
-		}
-		if dosen != "" {
-			sb.WriteString(fmt.Sprintf(" | 👨‍🏫 %s", dosen))
-		}
-		sb.WriteString("\n")
-	}
-
-	return strings.TrimSpace(sb.String()), nil
+	return formatScheduleText(items, now), nil
 }
 
 func parseClockToTime(clockStr string, base time.Time) (time.Time, error) {
@@ -300,6 +194,9 @@ func parseClockToTime(clockStr string, base time.Time) (time.Time, error) {
 	minute, err := strconv.Atoi(s[sep+1:])
 	if err != nil {
 		return time.Time{}, err
+	}
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
+		return time.Time{}, fmt.Errorf("invalid clock time: %q", clockStr)
 	}
 	return time.Date(base.Year(), base.Month(), base.Day(), hour, minute, 0, 0, WIBLocation), nil
 }

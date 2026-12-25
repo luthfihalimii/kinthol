@@ -2,15 +2,9 @@ package ethol
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"html"
-	"io"
-	"net/http"
-	"slices"
 	"strings"
 	"sync"
-	"time"
 )
 
 type ExamInfo struct {
@@ -68,42 +62,8 @@ func (ei ExamItem) LecturerName() string {
 func (am *AcademicManager) GetExams(ctx context.Context, tahun, semester, jenis int) ([]ExamItem, error) {
 	key := fmt.Sprintf("%d-%d-%d", tahun, semester, jenis)
 
-	am.mu.RLock()
-	if entry, ok := am.examCache[key]; ok && time.Since(entry.timestamp) < am.ttl {
-		items := entry.items
-		am.mu.RUnlock()
-		return items, nil
-	}
-	am.mu.RUnlock()
-
 	endpoint := fmt.Sprintf("%s/api/ujian/daftar-ujian?tahun=%d&semester=%d&jenis=%d", am.baseURL, tahun, semester, jenis)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create exams req: %w", err)
-	}
-
-	resp, err := am.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch exams: %w", err)
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, ErrUnauthorized
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch exams failed: HTTP %d", resp.StatusCode)
-	}
-
-	var items []ExamItem
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&items); err != nil {
-		return nil, fmt.Errorf("decode exams: %w", err)
-	}
-
-	slices.SortStableFunc(items, func(a, b ExamItem) int {
+	return cachedList(ctx, am, am.examCache, key, endpoint, "exams", func(a, b ExamItem) int {
 		if a.Ujian.Mulai != "" && b.Ujian.Mulai != "" {
 			return strings.Compare(a.Ujian.Mulai, b.Ujian.Mulai)
 		}
@@ -115,17 +75,6 @@ func (am *AcademicManager) GetExams(ctx context.Context, tahun, semester, jenis 
 		}
 		return strings.Compare(a.CourseName(), b.CourseName())
 	})
-
-	am.mu.Lock()
-	now := time.Now()
-	am.sweepExpiredLocked(now)
-	am.examCache[key] = examCacheEntry{
-		items:     items,
-		timestamp: now,
-	}
-	am.mu.Unlock()
-
-	return items, nil
 }
 
 func (am *AcademicManager) FormatExamsText(ctx context.Context, tahun, semester int) (string, error) {
@@ -162,49 +111,5 @@ func (am *AcademicManager) FormatExamsText(ctx context.Context, tahun, semester 
 		return "", errUas
 	}
 
-	if len(utsItems) == 0 && len(uasItems) == 0 {
-		return "📝 <b>JADWAL UJIAN ONLINE</b>\n\nBelum ada jadwal UTS maupun UAS untuk semester aktif.", nil
-	}
-
-	var sb strings.Builder
-	sb.WriteString("📝 <b>JADWAL UJIAN ONLINE</b>\n")
-
-	appendExamSection := func(title string, items []ExamItem) {
-		if len(items) == 0 {
-			return
-		}
-		sb.WriteString(fmt.Sprintf("\n📌 <b>%s</b>\n", title))
-		for _, it := range items {
-			mk := html.EscapeString(it.CourseName())
-			if mk == "" {
-				mk = "Mata Kuliah"
-			}
-			mulai := it.Ujian.MulaiIndonesia
-			if mulai == "" {
-				mulai = it.Ujian.Mulai
-			}
-			selesai := it.Ujian.SelesaiIndonesia
-			if selesai == "" {
-				selesai = it.Ujian.Selesai
-			}
-			waktuStr := "-"
-			if mulai != "" || selesai != "" {
-				waktuStr = fmt.Sprintf("%s – %s", html.EscapeString(mulai), html.EscapeString(selesai))
-			}
-
-			sb.WriteString(fmt.Sprintf("• <b>%s</b>\n  🕒 %s", mk, waktuStr))
-			if it.Ruang != "" {
-				sb.WriteString(fmt.Sprintf(" | 📍 %s", html.EscapeString(it.Ruang)))
-			}
-			if dosen := it.LecturerName(); dosen != "" {
-				sb.WriteString(fmt.Sprintf(" | 👨‍🏫 %s", html.EscapeString(dosen)))
-			}
-			sb.WriteString("\n")
-		}
-	}
-
-	appendExamSection("UJIAN TENGAH SEMESTER (UTS)", utsItems)
-	appendExamSection("UJIAN AKHIR SEMESTER (UAS)", uasItems)
-
-	return strings.TrimSpace(sb.String()), nil
+	return formatExamsText(utsItems, uasItems), nil
 }

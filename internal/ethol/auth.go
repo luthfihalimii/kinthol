@@ -19,6 +19,33 @@ import (
 
 var ErrUnauthorized = errors.New("unauthorized: session expired")
 
+// unauthorizedStatus wraps non-nil HTTP status failures of auth endpoints in
+// ErrUnauthorized so callers can detect auth problems via errors.Is instead of
+// string matching.
+func unauthorizedStatus(status int, format string, args ...any) error {
+	err := fmt.Errorf(format, args...)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return fmt.Errorf("%w: %w", ErrUnauthorized, err)
+	}
+	return err
+}
+
+type sessionRefresher interface {
+	EnsureSession(context.Context) error
+	MarkSessionExpired()
+}
+
+func withAuthRetry[T any](ctx context.Context, auth sessionRefresher, fn func() (T, error)) (T, error) {
+	val, err := fn()
+	if errors.Is(err, ErrUnauthorized) && auth != nil {
+		auth.MarkSessionExpired()
+		if reErr := auth.EnsureSession(ctx); reErr == nil {
+			return fn()
+		}
+	}
+	return val, err
+}
+
 type UserInfo struct {
 	Nomor  int    `json:"nomor"`
 	Nama   string `json:"nama"`
@@ -26,27 +53,48 @@ type UserInfo struct {
 }
 
 type AuthManager struct {
-	mu        sync.Mutex
-	refreshMu sync.Mutex
-	client    *http.Client
-	baseURL   string
-	username  string
-	password  string
-	user      *UserInfo
-	lastLogin time.Time
+	mu          sync.Mutex
+	refreshMu   sync.Mutex
+	client      *http.Client
+	baseURL     string
+	username    string
+	password    string
+	user        *UserInfo
+	lastLogin   time.Time
+	sessionPath string
+	sessionNRP  string
 }
 
 const sessionRefreshInterval = 5 * time.Minute
 
 func NewAuthManager(client *http.Client, baseURL, username, password string) *AuthManager {
 	if baseURL == "" {
-		baseURL = "https://ethol.pens.ac.id"
+		baseURL = DefaultBaseURL
 	}
 	return &AuthManager{
 		client:   client,
 		baseURL:  strings.TrimRight(baseURL, "/"),
 		username: username,
 		password: password,
+	}
+}
+
+func (a *AuthManager) LoadSession(path string) error {
+	a.refreshMu.Lock()
+	defer a.refreshMu.Unlock()
+	a.sessionPath = path
+	nrp, err := LoadCookies(a.client.Jar, path, []string{a.baseURL, a.baseURL + "/api"}, a.username)
+	a.sessionNRP = nrp
+	return err
+}
+
+func (a *AuthManager) saveSession() {
+	if a.sessionPath == "" {
+		return
+	}
+	a.sessionNRP = a.User().NipNrp
+	if err := SaveCookies(a.client.Jar, a.sessionPath, []string{a.baseURL, a.baseURL + "/api"}, a.username, a.sessionNRP); err != nil {
+		slog.Warn("Failed to persist session cookies", "error", err)
 	}
 }
 
@@ -64,6 +112,16 @@ func (a *AuthManager) Login(ctx context.Context) (*UserInfo, error) {
 	a.refreshMu.Lock()
 	defer a.refreshMu.Unlock()
 	return a.loginLocked(ctx)
+}
+
+func (a *AuthManager) allowedCAS(u *url.URL) bool {
+	if u.User != nil {
+		return false
+	}
+	if u.Scheme == "https" && u.Host == "online.mis.pens.ac.id" {
+		return true
+	}
+	return (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1") && a.baseURL == u.Scheme+"://"+u.Host
 }
 
 func (a *AuthManager) loginLocked(ctx context.Context) (*UserInfo, error) {
@@ -85,20 +143,23 @@ func (a *AuthManager) loginLocked(ctx context.Context) (*UserInfo, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("cas redirect failed: HTTP %d (%s)", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
-	devLog("CAS redirect success", "url", resp.Request.URL.String())
+	devLog("CAS redirect success", "host", resp.Request.URL.Hostname())
 
 	// 2. Stream-parse CAS form id="fm1"
 	actionRel, formValues, err := extractCASForm(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("parse cas login form: %w", err)
 	}
-	devLog("CAS form parsed", "action", actionRel, "field_count", len(formValues))
+	devLog("CAS form parsed", "field_count", len(formValues))
 
 	postURL, err := resp.Request.URL.Parse(actionRel)
 	if err != nil {
-		return nil, fmt.Errorf("resolve action url: %w", err)
+		return nil, errors.New("invalid CAS action URL")
 	}
 
+	if !a.allowedCAS(resp.Request.URL) || !a.allowedCAS(postURL) {
+		return nil, errors.New("untrusted CAS form destination")
+	}
 	// Fill form fields
 	formValues.Set("username", a.username)
 	formValues.Set("password", a.password)
@@ -112,15 +173,22 @@ func (a *AuthManager) loginLocked(ctx context.Context) (*UserInfo, error) {
 	}
 	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	postResp, err := a.client.Do(postReq)
+	loginClient := *a.client
+	loginClient.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || (next.Method == http.MethodPost && !a.allowedCAS(next.URL)) {
+			return errors.New("rejected CAS redirect")
+		}
+		return nil
+	}
+	postResp, err := loginClient.Do(postReq)
 	if err != nil {
-		return nil, fmt.Errorf("post cas credentials: %w", err)
+		return nil, fmt.Errorf("CAS credential request failed: %w", err)
 	}
 	defer postResp.Body.Close()
 	_, _ = io.Copy(io.Discard, postResp.Body)
 
 	if postResp.StatusCode >= http.StatusBadRequest {
-		return nil, fmt.Errorf("cas submit failed: HTTP %d (%s)", postResp.StatusCode, http.StatusText(postResp.StatusCode))
+		return nil, unauthorizedStatus(postResp.StatusCode, "cas submit failed: HTTP %d (%s)", postResp.StatusCode, http.StatusText(postResp.StatusCode))
 	}
 	devLog("CAS credentials submitted", "status", postResp.StatusCode)
 
@@ -135,6 +203,7 @@ func (a *AuthManager) loginLocked(ctx context.Context) (*UserInfo, error) {
 	a.lastLogin = time.Now()
 	a.mu.Unlock()
 
+	a.saveSession()
 	slog.Info("Authentication successful", "user_present", user.Nama != "")
 	return user, nil
 }
@@ -153,12 +222,19 @@ func (a *AuthManager) fetchUserInfo(ctx context.Context) (*UserInfo, error) {
 	defer valResp.Body.Close()
 
 	if valResp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("token validation failed: HTTP %d", valResp.StatusCode)
+		return nil, unauthorizedStatus(valResp.StatusCode, "token validation failed: HTTP %d", valResp.StatusCode)
 	}
 
 	var user UserInfo
-	if err := json.NewDecoder(valResp.Body).Decode(&user); err != nil {
+	if err := json.NewDecoder(io.LimitReader(valResp.Body, 64*1024)).Decode(&user); err != nil {
 		return nil, fmt.Errorf("decode user info: %w", err)
+	}
+	if user.Nomor <= 0 || strings.TrimSpace(user.NipNrp) == "" || strings.TrimSpace(user.Nama) == "" {
+		return nil, errors.New("missing authenticated identity")
+	}
+	login, _, _ := strings.Cut(a.username, "@")
+	if login != "" && strings.Trim(login, "0123456789") == "" && login != user.NipNrp {
+		return nil, errors.New("authenticated account mismatch")
 	}
 	devLog("CAS token validated", "user_present", user.Nama != "", "identifier_present", user.NipNrp != "")
 	return &user, nil
@@ -174,10 +250,18 @@ func (a *AuthManager) RestoreSession(ctx context.Context) (*UserInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	login, _, _ := strings.Cut(a.username, "@")
+	if a.sessionNRP != "" {
+		login = a.sessionNRP
+	}
+	if !strings.EqualFold(login, user.NipNrp) {
+		return nil, errors.New("session account mismatch")
+	}
 	a.mu.Lock()
 	a.user = user
 	a.lastLogin = time.Now()
 	a.mu.Unlock()
+	a.saveSession()
 	devLog("Session restored from persisted cookies", "user_present", user.Nama != "")
 	return user, nil
 }
@@ -187,7 +271,6 @@ type cookieResetter interface {
 }
 
 // Relogin forces re-authentication with CAS SSO, resetting session cookies and user info.
-// ponytail: fresh memory cookiejar replaces active session. upgrade path: persist cookies to disk if daemon restarts need session reuse.
 func (a *AuthManager) Relogin(ctx context.Context) (*UserInfo, error) {
 	a.refreshMu.Lock()
 	defer a.refreshMu.Unlock()
@@ -248,6 +331,7 @@ func (a *AuthManager) EnsureSession(ctx context.Context) error {
 		a.mu.Lock()
 		a.lastLogin = time.Now()
 		a.mu.Unlock()
+		a.saveSession()
 		return nil
 	}
 	devLog("Session refresh returned non-200", "status", resp.StatusCode)
