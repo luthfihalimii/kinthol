@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStateManagerPendingSubmissions(t *testing.T) {
@@ -371,4 +372,36 @@ func TestCorruptStateReleasesLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	sm.Close()
+}
+
+func BenchmarkStateManager_AddRecord_100k(b *testing.B) { benchmarkAddRecord(b, 100000) }
+
+func TestDailyRetentionAndCountsRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	sm, err := NewStateManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = sm.AddRecord(PresenceRecord{Key: "old"}, PresenceRecord{Key: "2000-01-01_old"}); err != nil {
+		t.Fatal(err)
+	}
+	if total, _, _ := sm.counts(""); total != 1 {
+		t.Fatal(total)
+	}
+	sm.nextPrune = time.Time{}
+	sm.path = t.TempDir()
+	if err = sm.AddRecord(PresenceRecord{Key: "failed"}); err == nil || !sm.Has("old") || sm.Has("failed") {
+		t.Fatal("rollback", err)
+	}
+	sm.path = path
+	if err = sm.AddRecord(PresenceRecord{Key: "current"}, PresenceRecord{Key: "extra"}); err != nil {
+		t.Fatal(err)
+	}
+	if total, _, _ := sm.counts(""); total != 2 {
+		t.Fatal(total)
+	}
+	loaded, err := NewStateManager(path)
+	if err != nil || !loaded.Has("current") || !loaded.Has("extra") || sm.Has("2000-01-01_old") || sm.Has("old") || loaded.Has("failed") {
+		t.Fatal("incorrect snapshot", err)
+	}
 }

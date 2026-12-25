@@ -39,12 +39,16 @@ type stateFile struct {
 }
 
 type StateManager struct {
-	mu       sync.RWMutex
-	path     string
-	records  map[string]PresenceRecord
-	pending  map[string]PendingSubmission
-	keyList  []string
-	lockFile *os.File
+	mu                        sync.RWMutex
+	path                      string
+	records                   map[string]PresenceRecord
+	pending                   map[string]PendingSubmission
+	keyList                   []string
+	lockFile                  *os.File
+	nextPrune                 time.Time
+	countPrefix               string
+	countTotal, countMatching int
+	countsValid               bool
 }
 
 func NewExclusiveStateManager(path string) (*StateManager, error) {
@@ -53,8 +57,9 @@ func NewExclusiveStateManager(path string) (*StateManager, error) {
 
 func newStateManager(path string, exclusive bool) (_ *StateManager, err error) {
 	sm := &StateManager{
-		path:    path,
-		pending: make(map[string]PendingSubmission),
+		path:      path,
+		pending:   make(map[string]PendingSubmission),
+		nextPrune: nextMidnight(NowWIB()),
 	}
 
 	dir := filepath.Dir(path)
@@ -139,26 +144,30 @@ func newStateManager(path string, exclusive bool) (_ *StateManager, err error) {
 // stateRetentionDays bounds how long date-prefixed attendance records are kept.
 const stateRetentionDays = 365
 
-// pruneExpiredLocked drops date-prefixed keys (YYYY-MM-DD_...) older than the
-// retention horizon. Undated legacy keys have no reliable expiry.
-// ponytail: pruned only on load; add periodic pruning if a single run outlives
-// the horizon.
-func (sm *StateManager) pruneExpiredLocked(now time.Time) {
+func nextMidnight(now time.Time) time.Time {
+	return time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, WIBLocation)
+}
+
+func (sm *StateManager) pruneExpiredLocked(now time.Time) map[string]PresenceRecord {
 	cutoff := now.AddDate(0, 0, -stateRetentionDays).Format("2006-01-02")
-	for k := range sm.records {
-		if !isDatePrefixedKey(k) {
+	var removed map[string]PresenceRecord
+	for k, record := range sm.records {
+		if !isDatePrefixedKey(k) || k[:10] >= cutoff {
 			continue
 		}
-		if k[:10] < cutoff {
-			raw := k[11:]
-			paired := sm.records[k]
-			paired.Key = raw
-			if rec, ok := sm.records[raw]; ok && rec == paired {
-				delete(sm.records, raw)
-			}
-			delete(sm.records, k)
+		if removed == nil {
+			removed = make(map[string]PresenceRecord)
 		}
+		removed[k] = record
+		raw := k[11:]
+		record.Key = raw
+		if rec, ok := sm.records[raw]; ok && rec == record {
+			removed[raw] = rec
+			delete(sm.records, raw)
+		}
+		delete(sm.records, k)
 	}
+	return removed
 }
 
 // isDatePrefixedKey reports whether k starts with a YYYY-MM-DD_ prefix. It avoids
@@ -200,8 +209,11 @@ func (sm *StateManager) Has(key string) bool {
 }
 
 func (sm *StateManager) counts(prefix string) (total, today, pending int) {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if sm.countsValid && sm.countPrefix == prefix {
+		return sm.countTotal, sm.countMatching, len(sm.pending)
+	}
 	total = len(sm.records)
 	for k := range sm.records {
 		if strings.HasPrefix(k, prefix) {
@@ -213,6 +225,7 @@ func (sm *StateManager) counts(prefix string) (total, today, pending int) {
 			}
 		}
 	}
+	sm.countPrefix, sm.countTotal, sm.countMatching, sm.countsValid = prefix, total, today, true
 	return total, today, len(sm.pending)
 }
 
@@ -234,7 +247,7 @@ func (sm *StateManager) RecordsWithPrefix(prefix string) []PresenceRecord {
 }
 
 // AddRecord adds presence records with course metadata.
-// ponytail: flat JSON state; upgrade to SQLite when state exceeds 10k items.
+// shortcut: full JSON snapshots, revisit if writes block readers in production.
 func (sm *StateManager) AddRecord(recs ...PresenceRecord) error {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
@@ -338,20 +351,34 @@ func (sm *StateManager) sortedPendingLocked() []PendingSubmission {
 }
 
 func (sm *StateManager) saveLocked() error {
-	sm.keyList = sm.keyList[:0]
-	records := sm.records
-	sm.keyList = slices.Grow(sm.keyList, len(records))
-	for k := range records {
-		sm.keyList = append(sm.keyList, k)
+	now := NowWIB()
+	var removed map[string]PresenceRecord
+	if !now.Before(sm.nextPrune) {
+		removed = sm.pruneExpiredLocked(now)
 	}
-	slices.Sort(sm.keyList)
-
-	sf := stateFile{
-		AttendedKeys: sm.keyList,
-		Records:      records,
-		Pending:      sm.sortedPendingLocked(),
-		LastUpdated:  time.Now().Format(time.RFC3339),
+	// Only additions and retention can change the set of keys.
+	if len(sm.keyList) != len(sm.records) || len(removed) > 0 {
+		if len(removed) > 0 {
+			clear(sm.keyList)
+		}
+		sm.keyList = slices.Grow(sm.keyList[:0], len(sm.records))
+		for k := range sm.records {
+			sm.keyList = append(sm.keyList, k)
+		}
+		slices.Sort(sm.keyList)
+		sm.countsValid = false
 	}
-
-	return writeAtomic(sm.path, func(f *os.File) error { return json.NewEncoder(f).Encode(sf) })
+	sf := stateFile{AttendedKeys: sm.keyList, Records: sm.records, Pending: sm.sortedPendingLocked(), LastUpdated: now.Format(time.RFC3339)}
+	err := writeAtomic(sm.path, func(f *os.File) error { return json.NewEncoder(f).Encode(sf) })
+	if err != nil {
+		for k, r := range removed {
+			sm.records[k] = r
+		}
+		sm.keyList = sm.keyList[:0]
+		return err
+	}
+	if !now.Before(sm.nextPrune) {
+		sm.nextPrune = nextMidnight(now)
+	}
+	return nil
 }
