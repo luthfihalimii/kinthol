@@ -9,6 +9,9 @@ import (
 
 // ReminderSettings controls proactive reminders and the weekly digest.
 type ReminderSettings struct {
+	Stages        bool `json:"stages"`
+	Updates       bool `json:"updates"`
+	Minimum       int  `json:"minimum"`
 	Enabled       bool `json:"enabled"`
 	ClassReminder bool `json:"class_reminder"`
 	TaskReminder  bool `json:"task_reminder"`
@@ -63,6 +66,9 @@ func (s ReminderSettings) Save(path string) error {
 }
 
 func (s ReminderSettings) normalized() ReminderSettings {
+	if s.Minimum < 0 || s.Minimum > 100 {
+		s.Minimum = 0
+	}
 	if s.DigestDay < 0 || s.DigestDay > 6 {
 		s.DigestDay = int(time.Monday)
 	}

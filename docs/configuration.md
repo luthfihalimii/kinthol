@@ -125,6 +125,7 @@ Use a separate writable state path per account and bot. Keep the entire director
 | `.notifications.json` | Recent notification IDs and pending ETHOL read acknowledgements |
 | `.reminders.json` | Reminder settings |
 | `.reminders.json.sent` | Confirmed reminder history |
+| `.reminders.json.watch` | Per-semester change detection history |
 
 Telegram requests retry throttling once using `retry_after`, subject to cancellation and a one-minute wait limit. Gateway errors receive one application-level retry. A crash between remote acceptance and local persistence can still produce a duplicate. Back up the directory while the daemon is stopped.
 

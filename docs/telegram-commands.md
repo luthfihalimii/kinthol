@@ -139,3 +139,16 @@ When Telegram is configured, the daemon polls the schedule and task list every 5
 
 Lead time, task window, digest day/hour, and each reminder type can be changed via `/reminder`.
 Successful reminders are recorded in `<state>.reminders.json.sent` across restarts. Class and digest keys expire after 48 hours, task keys after 336 hours. A failed settings write leaves the previous settings active.
+
+### Optional academic alerts
+
+Use `/settings on` to enable the reminder engine. Each feature below starts off.
+
+| Command | Effect |
+|---|---|
+| `/settings daily on` | Send a morning agenda at the shared digest hour. |
+| `/settings stages on` | While task reminders are enabled, replace the single task window with 7 days, 3 days, 24 hours and 1 hour. A late poll sends only the closest applicable stage. |
+| `/settings updates on` | Compare class times, rooms and lecturers, and report new materials and announcements. The first successful sample per source and semester is silent. |
+| `/settings minimum 75` | Warn when a course is within five percentage points above your chosen minimum or lower. This example is a personal threshold. Check the actual rules with your lecturer. |
+
+Use `off` for toggles or `/settings minimum 0` to disable warnings. See `/rekap` for each course's attendance. Empty histories do not trigger warnings. Data refresh follows the academic cache lifetime. Protect `<state>.reminders.json.watch` as it stores course and announcement details. A failed delivery does not advance that source's comparison.

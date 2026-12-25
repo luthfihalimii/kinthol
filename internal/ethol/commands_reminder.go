@@ -37,18 +37,23 @@ func (s *Scanner) handleReminderCommand(args string) string {
 		if set.DigestDay >= 0 && set.DigestDay < len(reminderDayNames) {
 			day = reminderDayNames[set.DigestDay]
 		}
+		minimum := "off"
+		if set.Minimum > 0 {
+			minimum = fmt.Sprintf("%d%%", set.Minimum)
+		}
 		return fmt.Sprintf(
 			"🔔 <b>PENGATURAN REMINDER</b>\n\n"+
 				"• Aktif: %s\n"+
 				"• Reminder Kelas: %s\n"+
 				"• Reminder Tugas: %s\n"+
+				"• Bertingkat (7 hari, 3 hari, 1 hari, 1 jam): %s\n• Pantau jadwal, materi, pengumuman: %s\n• Batas kehadiran: %s (/settings minimum 0–100)\n"+
 				"• Agenda harian: %s\n"+
 				"• Digest Mingguan: %s (%s %02d:00 WIB)\n"+
 				"• Lead Kelas: %d menit\n"+
 				"• Jendela Tugas: %d jam\n\n"+
 				"<i>Kelola: /reminder on|off|class on|off|task on|off|daily on|off|digest on|off|lead &lt;menit&gt;|window &lt;jam&gt;|day &lt;1-7|nama&gt;|hour &lt;0-23&gt;</i>",
 			boolTag(set.Enabled), boolTag(set.ClassReminder), boolTag(set.TaskReminder),
-			boolTag(set.Daily), boolTag(set.Digest), day, set.DigestHour, set.ClassLeadMin, set.TaskWindowHr)
+			boolTag(set.Stages), boolTag(set.Updates), minimum, boolTag(set.Daily), boolTag(set.Digest), day, set.DigestHour, set.ClassLeadMin, set.TaskWindowHr)
 	}
 
 	switch key {
@@ -60,6 +65,16 @@ func (s *Scanner) handleReminderCommand(args string) string {
 		return s.toggleReminderFlag(value, func(set *ReminderSettings, b bool) { set.ClassReminder = b }, display)
 	case "task":
 		return s.toggleReminderFlag(value, func(set *ReminderSettings, b bool) { set.TaskReminder = b }, display)
+	case "stages":
+		return s.toggleReminderFlag(value, func(set *ReminderSettings, b bool) { set.Stages = b }, display)
+	case "updates":
+		return s.toggleReminderFlag(value, func(set *ReminderSettings, b bool) { set.Updates = b }, display)
+	case "minimum":
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 || n > 100 {
+			return "⚠️ Gunakan /settings minimum 0–100. Nilai 0 menonaktifkan peringatan."
+		}
+		return s.applyReminder(func(set *ReminderSettings) { set.Minimum = n }, display)
 	case "daily":
 		return s.toggleReminderFlag(value, func(set *ReminderSettings, b bool) { set.Daily = b }, display)
 	case "digest":

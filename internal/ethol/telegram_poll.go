@@ -235,6 +235,8 @@ func (tn *TelegramNotifier) processUpdate(ctx context.Context, u tgUpdate, handl
 				{{Text: "Aktifkan", Data: "/settings on"}, {Text: "Jeda", Data: "/settings off"}},
 				{{Text: "Kelas ✓", Data: "/settings class on"}, {Text: "Kelas ✕", Data: "/settings class off"}},
 				{{Text: "Tugas ✓", Data: "/settings task on"}, {Text: "Tugas ✕", Data: "/settings task off"}},
+				{{Text: "Bertingkat ✓", Data: "/settings stages on"}, {Text: "Bertingkat ✕", Data: "/settings stages off"}},
+				{{Text: "Perubahan ✓", Data: "/settings updates on"}, {Text: "Perubahan ✕", Data: "/settings updates off"}},
 				{{Text: "Harian ✓", Data: "/settings daily on"}, {Text: "Harian ✕", Data: "/settings daily off"}},
 				{{Text: "Mingguan ✓", Data: "/settings digest on"}, {Text: "Mingguan ✕", Data: "/settings digest off"}},
 				{{Text: "Kembali", Data: "/help"}},

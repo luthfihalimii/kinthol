@@ -323,7 +323,7 @@ This file implements a custom `slog.Handler` formatting records for terminal rea
 
 ## 13. Reminder Engine (`reminders.go`)
 
-Sends class and task reminders, a weekly digest and an optional daily agenda. Class reminders use the class start date for deduplication across midnight.
+Sends class and task reminders, a weekly digest and an optional daily agenda, staged task reminders and opt-in academic change alerts. Class reminders use the class start date for deduplication across midnight.
 
 ### Key Types
 

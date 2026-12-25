@@ -32,6 +32,7 @@ type ReminderEngine struct {
 	settings     ReminderSettings
 	settingsPath string
 	sentPath     string
+	watch        watchState
 	checkMu      sync.Mutex
 }
 
@@ -62,6 +63,7 @@ func (re *ReminderEngine) SetSettingsPath(path string) {
 	if path == "" {
 		return
 	}
+	re.loadWatch(path)
 	re.sentPath = path + ".sent"
 	data, err := os.ReadFile(re.sentPath)
 	if os.IsNotExist(err) {
@@ -160,7 +162,7 @@ func (re *ReminderEngine) CheckOnce(ctx context.Context) int {
 		sent += re.checkClassReminders(ctx, now, tahun, semester, courses, time.Duration(settings.ClassLeadMin)*time.Minute)
 	}
 	if settings.TaskReminder {
-		sent += re.checkTaskReminders(ctx, now, courses, time.Duration(settings.TaskWindowHr)*time.Hour)
+		sent += re.checkTaskReminders(ctx, now, courses, settings)
 	}
 	if settings.Daily && now.In(WIBLocation).Hour() >= settings.DigestHour {
 		key := "daily:" + TodayDate(now)
@@ -176,6 +178,9 @@ func (re *ReminderEngine) CheckOnce(ctx context.Context) int {
 				sent++
 			}
 		}
+	}
+	if settings.Updates || settings.Minimum > 0 {
+		sent += re.checkChanges(ctx, now, tahun, semester, courses, settings)
 	}
 	if settings.Digest {
 		sent += re.maybeWeeklyDigest(ctx, now, tahun, semester, courses, settings)
@@ -344,7 +349,7 @@ func (re *ReminderEngine) checkClassReminders(ctx context.Context, now time.Time
 	return sent
 }
 
-func (re *ReminderEngine) checkTaskReminders(ctx context.Context, now time.Time, courses []Course, window time.Duration) int {
+func (re *ReminderEngine) checkTaskReminders(ctx context.Context, now time.Time, courses []Course, settings ReminderSettings) int {
 	tasks, err := re.academic.GetPendingTasks(ctx, courses)
 	if err != nil {
 		slog.Warn("Reminder check skipped: tasks unavailable", "error", err)
@@ -358,15 +363,18 @@ func (re *ReminderEngine) checkTaskReminders(ctx context.Context, now time.Time,
 			continue
 		}
 		until := deadline.Sub(now)
-		if until <= 0 || until > window {
+		window, ok := taskStage(until, settings)
+		if !ok {
 			continue
 		}
 
 		key := fmt.Sprintf("task:%d:%s:%s", task.KuliahID, task.Title, task.Deadline)
+		if settings.Stages {
+			key += fmt.Sprintf(":%dh", window)
+		}
 		if re.wasSent(key) {
 			continue
 		}
-
 		msg := fmt.Sprintf("📝 <b>DEADLINE TUGAS</b>\n\n<b>%s</b>\n📚 %s\n⏰ %s\n⏳ Sisa %s",
 			html.EscapeString(task.Title), html.EscapeString(task.CourseName),
 			html.EscapeString(task.Deadline), humanizeDuration(until))
@@ -427,4 +435,19 @@ func humanizeDuration(d time.Duration) string {
 		return fmt.Sprintf("%d jam", h)
 	}
 	return fmt.Sprintf("%d jam %d menit", h, m)
+}
+
+func taskStage(until time.Duration, settings ReminderSettings) (int, bool) {
+	if until <= 0 {
+		return 0, false
+	}
+	if !settings.Stages {
+		return settings.TaskWindowHr, until <= time.Duration(settings.TaskWindowHr)*time.Hour
+	}
+	for _, hours := range []int{1, 24, 72, 168} {
+		if until <= time.Duration(hours)*time.Hour {
+			return hours, true
+		}
+	}
+	return 0, false
 }
