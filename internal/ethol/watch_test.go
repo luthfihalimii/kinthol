@@ -58,3 +58,24 @@ func TestChangeAlerts(t *testing.T) {
 		t.Fatal(alerts)
 	}
 }
+
+func TestTaskStageDeliveryAcrossRestart(t *testing.T) {
+	srv, s := setupMockScannerWith10Courses(t)
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "settings")
+	due := time.Date(2026, 12, 31, 17, 0, 0, 0, WIBLocation)
+	courses := []Course{{Nomor: 42}}
+	s.academic.taskCache[courseKey{42, 0}] = listEntry[TaskItem]{timestamp: time.Now(), items: []TaskItem{
+		{Title: "Quiz", Deadline: due.Format("2006-01-02 15:04")},
+		{Title: "Done", Submission: true, Deadline: due.Format("2006-01-02 15:04")},
+	}}
+	for _, hours := range []int{168, 72, 24, 1} {
+		for i := range 2 {
+			re := NewReminderEngine(s.auth, s.courses, s.academic, s.notifier)
+			re.SetSettingsPath(path)
+			if n := re.checkTaskReminders(t.Context(), due.Add(-time.Duration(hours)*time.Hour), courses, ReminderSettings{Stages: true}); n != 1-i {
+				t.Fatal(hours, i, n)
+			}
+		}
+	}
+}

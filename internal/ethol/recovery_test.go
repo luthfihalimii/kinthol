@@ -1,11 +1,14 @@
 package ethol
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -42,4 +45,34 @@ func TestSchemaCircuitRecovery(t *testing.T) {
 	if err != nil || !strings.Contains(msg, "Recovered") || len(am.circuits) != 0 {
 		t.Fatal(msg, err)
 	}
+}
+
+func TestPollHealthTransitions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		defer cancel()
+		calls := 0
+		client := &http.Client{Transport: &testRoundTripper{fn: func(*http.Request) (*http.Response, error) {
+			calls++
+			status := http.StatusServiceUnavailable
+			if calls >= 5 {
+				status = http.StatusOK
+			}
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"jumlah":0}`))}, nil
+		}}}
+		am := NewAcademicManager(client, "https://mock.invalid", time.Minute)
+		var messages []string
+		am.OnPollHealth = func(_ context.Context, msg string) error {
+			messages = append(messages, msg)
+			if len(messages) == 2 {
+				cancel()
+			}
+			return nil
+		}
+		start := time.Now()
+		am.StartNotificationPoller(ctx, time.Second, nil, nil, nil, nil)
+		if calls != 5 || len(messages) != 2 || !strings.Contains(messages[0], "gagal") || !strings.Contains(messages[1], "pulih") || time.Since(start) < 90*time.Second {
+			t.Fatal(calls, messages, time.Since(start))
+		}
+	})
 }
