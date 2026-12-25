@@ -61,6 +61,10 @@ Stop the daemon before copying its state directory. Keep the main JSON file and 
 
 If startup reports invalid state, preserve the damaged file for inspection and restore the last complete backup with the original owner and restrictive permissions. Check the pending queue and compare recent submissions with ETHOL before resuming automatic scans. A stale backup can replay commands and notifications. If the lock is busy, check for a second running instance before restarting.
 
+For a rollback, stop the service and keep a separate copy of the current state. Restore the previous binary or image and its matching backup together. Verify the account and active semester with automatic attendance disabled. Check the Telegram offset before reconnecting the bot. Reconcile the pending queue with ETHOL before enabling scans. Avoid using `--once` as a read-only probe because it can submit attendance.
+
+After a forced shutdown, the OS releases the process lock. Keep the last complete JSON snapshot. An interrupted write can leave a partial `.session-*` temporary file in the same directory. Never restore that file over the snapshot.
+
 If health succeeds while readiness fails, check authentication and the latest scan outcome. If pending reads grow after successful sends, check the ETHOL notification endpoint. For repeated send failures, verify the bot's chat and topic permissions. Keep tokens out of diagnostic reports.
 
 ### Resource-Constrained Environments

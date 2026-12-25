@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -484,4 +485,82 @@ func TestTelegramPollBackoffAndReset(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestNotificationPollerRecoversAfterOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Hour)
+		defer cancel()
+		start := time.Now()
+		calls := 0
+		client := &http.Client{Timeout: time.Second, Transport: &testRoundTripper{fn: func(req *http.Request) (*http.Response, error) {
+			calls++
+			switch calls {
+			case 1:
+				return nil, &net.DNSError{Err: "offline"}
+			case 2:
+				return nil, syscall.ENETUNREACH
+			case 3:
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			}
+			if time.Since(start) < 3*time.Hour {
+				return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+			}
+			cancel()
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"jumlah":0}`))}, nil
+		}}}
+		am := NewAcademicManager(client, "https://example.invalid", time.Minute)
+		am.StartNotificationPoller(ctx, 15*time.Minute, nil, nil, nil, nil)
+		if !am.notifBaselineDone || am.lastPoll.Load() < start.Add(3*time.Hour).Unix() || calls < 11 {
+			t.Fatalf("failed to recover after %d polls", calls)
+		}
+	})
+}
+
+func TestInterruptedStateWritePreservesBackup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	sm, err := NewStateManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = sm.AddRecord(PresenceRecord{Key: "saved"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = sm.AddPending(PendingSubmission{Key: "queued", Attempts: 2}); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, failure := range []error{syscall.ENOSPC, os.ErrPermission} {
+		err = writeAtomic(path, func(f *os.File) error {
+			if _, e := f.WriteString("{"); e != nil {
+				return e
+			}
+			return failure
+		})
+		if !errors.Is(err, failure) {
+			t.Fatal(err)
+		}
+		data, e := os.ReadFile(path)
+		if e != nil || string(data) != string(backup) {
+			t.Fatal("last snapshot changed on failed write", e)
+		}
+	}
+	if err = sm.AddRecord(PresenceRecord{Key: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = writeFileAtomic(path, backup); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := NewStateManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := restored.Pending()
+	if !restored.Has("saved") || restored.Has("new") || len(queue) != 1 || queue[0].Attempts != 2 || queue[0].Key != "queued" {
+		t.Fatal("backup did not restore records and retry queue")
+	}
 }
