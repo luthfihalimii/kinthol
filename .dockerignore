@@ -17,3 +17,6 @@ README.md
 .verify.*/
 dist/
 ETHOL.md
+
+*.backup
+*.reminders.json.watch

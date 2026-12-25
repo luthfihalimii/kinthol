@@ -98,6 +98,8 @@ func main() {
 func run(parent context.Context, telegramURL string) error {
 	configPath := flag.String("config", ".env", "Path to .env config file")
 	statePath := flag.String("state", "attended_keys.json", "Path to state file")
+	backup := flag.String("backup", "", "Write offline state backup to a new file")
+	restore := flag.String("restore", "", "Restore offline backup into a new state directory")
 	once := flag.Bool("once", false, "Run single scan pass and exit")
 	concurrency := flag.Int("concurrency", 4, "Concurrent workers for course checking")
 	jsonLog := flag.Bool("log-json", false, "Write structured JSON logs")
@@ -115,6 +117,20 @@ func run(parent context.Context, telegramURL string) error {
 		return nil
 	}
 
+	if *backup != "" || *restore != "" {
+		var err error
+		if *once || (*backup != "" && *restore != "") {
+			err = fmt.Errorf("choose only one of -backup, -restore or -once")
+		} else if *backup != "" {
+			err = ethol.BackupState(*statePath, *backup)
+		} else {
+			err = ethol.RestoreState(*statePath, *restore)
+		}
+		if err != nil {
+			slog.Error("Offline operation failed", "error", err)
+		}
+		return err
+	}
 	logLevel := ethol.DefaultLogLevel(*verbose)
 	var handler slog.Handler = ethol.NewPrettyHandler(os.Stdout, &ethol.PrettyHandlerOptions{Level: logLevel})
 	if *jsonLog {
@@ -221,6 +237,7 @@ func run(parent context.Context, telegramURL string) error {
 			slog.Error("Cannot load notification history", "error", err)
 			return err
 		}
+		academic.OnPollHealth = notifier.SendMessage
 		workers.Go(func() { notifier.StartCommandPoller(ctx, scanner.HandleTelegramCommand) })
 		workers.Go(func() {
 			academic.StartNotificationPoller(ctx, 30*time.Second, func(ctx context.Context) error { auth.MarkSessionExpired(); return auth.EnsureSession(ctx) }, nil, func(ctx context.Context, ket string) error {

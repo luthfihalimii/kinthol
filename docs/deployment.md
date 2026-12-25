@@ -124,3 +124,14 @@ awk -v file="$ARCHIVE" '$2 == file {print}' checksums.txt | sha256sum -c -
 ```
 
 Stop on verification failure. Stop the daemon, back up its state as described above and keep the old binary. Replace the binary, restart with automatic attendance disabled and check `/readyz` and `/diagnose`. Confirm the active semester and pending queue before restoring the previous scan setting. For a downgrade follow the rollback procedure above.
+
+### Offline state backup and restore
+
+Stop the daemon first, including academic-only instances. These commands run before configuration loading and login. Choose a new backup filename and a state directory that does not exist yet.
+
+```sh
+./ethold -state data/attended_keys.json -backup semester.backup
+./ethold -state recovered/attended_keys.json -restore semester.backup
+```
+
+The backup contains attendance, queued submissions, notification history, reminder settings and history, academic change tracking and the Telegram offset when present. Login cookies and credentials are excluded. Keep backups private. The SHA-256 checksum detects corruption but provides neither encryption nor authentication. Restore only your own trusted backup. On any error discard the incomplete output and retry with a new destination. Inspect the restored data before switching the daemon to the recovered path.

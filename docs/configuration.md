@@ -78,6 +78,7 @@ You can control the application using command line flags:
 | `--state`                       | `attended_keys.json` | Path to the JSON state file.                                          |
 | `--once`             | `false`              | Run a single scan pass and exit immediately.                          |
 | `--concurrency`      | `4`                  | Number of worker goroutines for course checks.                        |
+| `--backup`, `--restore` | empty | Offline operations with a new backup file or state directory. See [deployment](deployment.md). |
 | `--log-json` | `false` | Emit one structured JSON log entry per line. |
 | `--verbose`          | `false`              | Show debug log messages in the console.                               |
 | `--version`          | `false`              | Print program version and exit.                                       |

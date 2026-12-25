@@ -15,3 +15,8 @@ attended_keys.json.*
 .session-*
 
 /dist/
+
+*.backup
+*.reminders.json.watch
+/ETHOL.md
+/.verify.*/
