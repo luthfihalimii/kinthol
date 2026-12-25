@@ -17,6 +17,7 @@ import (
 const DefaultBaseURL = "https://ethol.pens.ac.id"
 
 type Config struct {
+	Google                  *GoogleCalendar
 	Username                string
 	Password                string
 	BaseURL                 string
@@ -152,6 +153,18 @@ func LoadConfig(path string, overrides ...Config) (*Config, error) {
 		HealthAddr:              resolveValue(override.HealthAddr, "ETHOL_HEALTH_ADDR", env),
 	}
 
+	google := GoogleCalendar{
+		id:       resolveValue("", "GOOGLE_CALENDAR_ID", env),
+		clientID: resolveValue("", "GOOGLE_CLIENT_ID", env),
+		secret:   resolveValue("", "GOOGLE_CLIENT_SECRET", env),
+		refresh:  resolveValue("", "GOOGLE_REFRESH_TOKEN", env),
+	}
+	if google.id != "" {
+		if google.clientID == "" || google.secret == "" || google.refresh == "" || !strings.HasSuffix(google.id, "@group.calendar.google.com") || strings.ContainsAny(google.id, "/ ?#") {
+			return nil, errors.New("calendar sync requires a dedicated secondary calendar ID and complete OAuth credentials")
+		}
+		cfg.Google = &google
+	}
 	if cfg.Username == "" || cfg.Password == "" {
 		return nil, errors.New("ETHOL_EMAIL and ETHOL_PASSWORD are required in config")
 	}

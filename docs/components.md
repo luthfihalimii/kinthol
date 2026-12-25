@@ -339,3 +339,9 @@ Sends class and task reminders, a weekly digest and an optional daily agenda, st
 - `(re *ReminderEngine) UpdateSettings(mut func(*ReminderSettings)) error`: Applies and persists a settings change.
 
 Class and digest keys expire after 48 hours. Task keys cover the maximum 336-hour reminder window. Settings live in `settings.go` (`ReminderSettings`).
+
+## Academic changes and Google Calendar
+
+`watch.go` compares independent semester snapshots under the reminder check lock. Failed sources retain their last successful sample. The optional attendance warning uses the per-course data behind `/rekap`.
+
+`google.go` runs a separate worker with a two-minute cycle deadline. It shares agenda reads with Telegram and uses a separate HTTP client for Google OAuth and calendar calls. An ETHOL fetch error aborts synchronization before any calendar writes. The worker never forwards the ETHOL cookie jar to Google.

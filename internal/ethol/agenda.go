@@ -29,6 +29,20 @@ func (am *AcademicManager) agenda(ctx context.Context, cmd string, now time.Time
 	if err != nil {
 		return nil, err
 	}
+	if cmd == "/calendar" {
+		for _, item := range items {
+			start, e1 := parseClockToTime(item.JamAwal, now)
+			end, e2 := parseClockToTime(item.JamAkhir, now)
+			if item.DayValue() > 7 || e1 != nil || e2 != nil || !end.After(start) {
+				return nil, fmt.Errorf("invalid class time in ETHOL calendar")
+			}
+		}
+		for _, task := range tasks {
+			if _, ok := parseTaskDeadline(task.Deadline); !ok && task.Deadline != "" && task.Deadline != "-" {
+				return nil, fmt.Errorf("invalid task deadline in ETHOL calendar")
+			}
+		}
+	}
 	return agendaEvents(cmd, now, items, tasks), nil
 }
 
@@ -142,17 +156,7 @@ func (s *Scanner) agendaCommand(ctx context.Context, cmd string) string {
 		return "❌ Fitur akademik tidak tersedia."
 	}
 	now := NowWIB()
-	events, err := withAuthRetry(ctx, s.auth, func() ([]agendaEvent, error) {
-		courses, err := s.courses.GetCourses(ctx)
-		if err != nil {
-			return nil, err
-		}
-		year, semester, err := s.courses.ActivePeriod(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return s.academic.agenda(ctx, cmd, now, year, semester, courses)
-	})
+	events, err := s.loadAgenda(ctx, cmd, now)
 	if err != nil {
 		return "❌ Gagal membaca agenda. " + html.EscapeString(errorText(err))
 	}
@@ -166,4 +170,18 @@ func (s *Scanner) agendaCommand(ctx context.Context, cmd string) string {
 		return "❌ Gagal mengirim kalender."
 	}
 	return "Kalender 7 hari dikirim. Impor file .ics ke aplikasi kalender."
+}
+
+func (s *Scanner) loadAgenda(ctx context.Context, cmd string, now time.Time) ([]agendaEvent, error) {
+	return withAuthRetry(ctx, s.auth, func() ([]agendaEvent, error) {
+		courses, err := s.courses.GetCourses(ctx)
+		if err != nil {
+			return nil, err
+		}
+		year, semester, err := s.courses.ActivePeriod(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.academic.agenda(ctx, cmd, now, year, semester, courses)
+	})
 }

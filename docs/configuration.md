@@ -132,3 +132,14 @@ Telegram requests retry throttling once using `retry_after`, subject to cancella
 ## Local testing
 
 The test binary alone reads `ETHOL_SOAK_DURATION`. It accepts positive Go durations up to `72h`. Leave it unset for the 100-cycle test. Set it only on the soak command and choose a longer test timeout. See [performance testing](performance.md).
+
+## Optional Google Calendar sync
+
+Use one private secondary calendar per account. Leave `GOOGLE_CALENDAR_ID` empty to keep sync disabled. The Telegram `/calendar` export works independently.
+
+1. Create a secondary calendar. Copy the Calendar ID from its integration settings. ETHOLD accepts IDs ending in `@group.calendar.google.com` and rejects `primary`.
+2. Enable the Google Calendar API in your own Google Cloud project. Create an OAuth client and grant it offline access for your own account with the `https://www.googleapis.com/auth/calendar.events` scope. Follow Google's [OAuth offline access guide](https://developers.google.com/identity/protocols/oauth2/web-server#offline) to obtain a refresh token. ETHOLD does not host an OAuth callback.
+3. Set `GOOGLE_CALENDAR_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REFRESH_TOKEN` in your private environment and restart the daemon. Keep secrets out of chat, logs and Git. The OAuth grant may cover more calendars than the selected destination.
+4. Check the dedicated calendar and daemon logs. Clear the calendar ID and restart to stop future writes. Revoke OAuth access in Google if you no longer need it.
+
+Sync runs at startup and every 30 minutes in daemon mode, even when Telegram reminders are off. ETHOLD sends future classes, rooms and pending deadlines for today and the next six WIB days. A deadline occupies one minute. Changes flow only from ETHOL to Google. The daemon uses [private event properties](https://developers.google.com/workspace/calendar/api/guides/extended-properties) to recognize its entries. It creates replacements before removing obsolete marked entries in that window. It leaves past and unrelated events alone. Changing a title, location or time in Google detaches that copy and can result in a new ETHOLD copy. Keep personal content and guests off managed events.

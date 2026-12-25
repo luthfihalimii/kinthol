@@ -274,3 +274,9 @@ volumes:
 ## Verification and operations
 
 Run `go test ./...` and `go test -tags dev ./...` for both builds. See [benchmarks and local soak tests](docs/performance.md) for longer runs and [deployment](docs/deployment.md) for readiness, backups and recovery.
+
+## Academic alerts and recovery
+
+Use `/settings daily on` for a morning agenda, `/settings stages on` for four task reminders, and `/settings updates on` to watch timetable changes, new materials and announcements. Set a personal attendance threshold with `/settings minimum 75`, or use zero to disable it. See [Telegram commands](docs/telegram-commands.md) and [optional Google Calendar sync](docs/configuration.md#optional-google-calendar-sync).
+
+The daemon isolates repeated academic API failures and reports notification outages and recovery. See [offline backup and restore](docs/deployment.md#offline-state-backup-and-restore) before moving state.

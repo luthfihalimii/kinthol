@@ -221,6 +221,9 @@ func run(parent context.Context, telegramURL string) error {
 		return err
 	}
 
+	if cfg.Google != nil {
+		workers.Go(func() { scanner.RunCalendar(ctx, cfg.Google) })
+	}
 	if cfg.TelegramToken != "" && cfg.TelegramChatID != "" {
 		rows := [][]ethol.InlineButton{{{Text: "📅 Jadwal", Data: "/jadwal"}, {Text: "📝 Tugas", Data: "/tugas"}}}
 		if cfg.AutoPresence {
