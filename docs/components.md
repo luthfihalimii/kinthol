@@ -14,7 +14,7 @@ This document describes each module in the `internal/ethol` package.
 | `scheduler.go` | Calculates scan intervals based on Western Indonesia Time (WIB). |
 | `scanner.go` | Plans scans and runs the daemon loop. |
 | `scanner_workers.go`, `scanner_retry.go`, `scanner_status.go` | Run checks, retry pending submissions and record scan outcomes. |
-| `commands.go`, `commands_academic.go`, `commands_reminder.go` | Route Telegram commands and handle academic queries and settings. |
+| `commands.go`, `agenda.go`, `commands_academic.go`, `commands_reminder.go` | Route Telegram commands and handle academic queries and settings. |
 | `academic_format.go` | Renders academic replies from fetched data. |
 | `academic.go` | Academic manager struct, cache lifecycle, and common utilities. |
 | `academic_schedule.go` | Retrieves timetable schedules, matches active courses, and formats schedule views. |
@@ -253,7 +253,7 @@ This file manages disk persistence for recorded attendance keys.
 
 - `NewExclusiveStateManager(path string) (*StateManager, error)`: Loads existing state and verifies file permissions.
 - `(sm *StateManager) Has(key string) bool`: Checks if a key was already recorded.
-- `(sm *StateManager) counts(prefix string)` returns the unique attendance total, matching prefix count and pending count under one read lock.
+- `(sm *StateManager) counts(prefix string)` returns the unique attendance total, matching prefix count and pending count under one lock. The first two counts are cached by prefix until the key set changes.
 - `(sm *StateManager) AddRecord(records ...PresenceRecord) error`: Adds records and writes atomically to disk.
 - `(sm *StateManager) RecordsWithPrefix(prefix string) []PresenceRecord`: Returns records matching a date prefix.
 - `(sm *StateManager) AddPending(p PendingSubmission) error`: Queues or updates a failed submission for retry.
@@ -323,7 +323,7 @@ This file implements a custom `slog.Handler` formatting records for terminal rea
 
 ## 13. Reminder Engine (`reminders.go`)
 
-Pushes proactive Telegram reminders for upcoming classes and task deadlines.
+Sends class and task reminders, a weekly digest and an optional daily agenda. Class reminders use the class start date for deduplication across midnight.
 
 ### Key Types
 

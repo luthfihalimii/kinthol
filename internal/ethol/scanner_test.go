@@ -1134,6 +1134,18 @@ func setupMockScannerWith10Courses(tb testing.TB) (*httptest.Server, *Scanner) {
 			w.Write([]byte(`[{"id":1,"judul":"Pengumuman","isi":"Isi"}]`))
 		case r.URL.Path == "/api/ujian/daftar-ujian":
 			w.Write([]byte(`[]`))
+		case r.URL.Path == "/bottoken/sendDocument":
+			file, header, err := r.FormFile("document")
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer file.Close()
+			if !strings.HasSuffix(header.Filename, ".ics") || header.Size == 0 || r.FormValue("chat_id") != "123" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Write([]byte(`{"ok":true}`))
 		case strings.Contains(r.URL.Path, "/sendMessage"):
 			w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
 		default:
@@ -1184,7 +1196,7 @@ func TestSoakMemory(t *testing.T) {
 	defer server.Close()
 	ctx := context.Background()
 
-	commands := []string{"/status", "/jadwal", "/tugas", "/presensi_kelas", "/rekap", "/materi", "/ujian", "/pengumuman", "/debug"}
+	commands := []string{"/status", "/jadwal", "/tugas", "/presensi_kelas", "/rekap", "/materi", "/ujian", "/pengumuman", "/debug", "/week", "/stats", "/calendar"}
 
 	// Warmup 5 cycles
 	for i := 0; i < 5; i++ {

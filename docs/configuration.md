@@ -37,7 +37,7 @@ The table below lists all supported environment variables:
 | `TELEGRAM_COMMAND_THREAD_ID` | No       | `0`     | Forum topic thread ID where bot commands are accepted and replied to.                           |
 | `TELEGRAM_NOTIF_THREAD_ID`   | No       | `0`     | Forum topic thread ID where notifications and alerts are posted.                                |
 | `TELEGRAM_ALLOWED_USER_IDS`  | No       | `""`    | Comma-separated Telegram user IDs allowed to run commands; required for group chats.             |
-| `ETHOL_HEALTH_ADDR`          | No       | `""`    | Optional local health endpoint address, e.g. `127.0.0.1:8080`.                                  |
+| `ETHOL_HEALTH_ADDR`          | No       | `""`    | Local health and Prometheus `/metrics` address, e.g. `127.0.0.1:8080`.                                  |
 | `ETHOL_BASE_URL`             | No       | `""`    | ETHOL base URL override for staging/testing; defaults to `https://ethol.pens.ac.id`.            |
 | `ETHOL_AUTO_PRESENCE`        | No       | `false` | Enables automated attendance scanning and submission (`true`, `1`, `yes`). Disabled by default. |
 
@@ -78,6 +78,7 @@ You can control the application using command line flags:
 | `--state`                       | `attended_keys.json` | Path to the JSON state file.                                          |
 | `--once`             | `false`              | Run a single scan pass and exit immediately.                          |
 | `--concurrency`      | `4`                  | Number of worker goroutines for course checks.                        |
+| `--log-json` | `false` | Emit one structured JSON log entry per line. |
 | `--verbose`          | `false`              | Show debug log messages in the console.                               |
 | `--version`          | `false`              | Print program version and exit.                                       |
 

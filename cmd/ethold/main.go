@@ -100,6 +100,7 @@ func run(parent context.Context, telegramURL string) error {
 	statePath := flag.String("state", "attended_keys.json", "Path to state file")
 	once := flag.Bool("once", false, "Run single scan pass and exit")
 	concurrency := flag.Int("concurrency", 4, "Concurrent workers for course checking")
+	jsonLog := flag.Bool("log-json", false, "Write structured JSON logs")
 	verbose := flag.Bool("verbose", false, "Enable debug logging")
 	showVersion := flag.Bool("version", false, "Print program version and exit")
 	username := flag.String("username", "", "ETHOL CAS username or NRP")
@@ -115,7 +116,11 @@ func run(parent context.Context, telegramURL string) error {
 	}
 
 	logLevel := ethol.DefaultLogLevel(*verbose)
-	slog.SetDefault(slog.New(ethol.NewPrettyHandler(os.Stdout, &ethol.PrettyHandlerOptions{Level: logLevel})))
+	var handler slog.Handler = ethol.NewPrettyHandler(os.Stdout, &ethol.PrettyHandlerOptions{Level: logLevel})
+	if *jsonLog {
+		handler = ethol.NewJSONHandler(os.Stdout, logLevel)
+	}
+	slog.SetDefault(slog.New(handler))
 	slog.Info("Starting ethold", "version", getVersion())
 
 	cfg, err := ethol.LoadConfig(*configPath, ethol.Config{
@@ -207,6 +212,7 @@ func run(parent context.Context, telegramURL string) error {
 		} else {
 			rows = append(rows, []ethol.InlineButton{{Text: "📊 Rekap", Data: "/rekap"}, {Text: "⏰ Reminder", Data: "/reminder"}}, []ethol.InlineButton{{Text: "📚 Materi", Data: "/materi"}, {Text: "📢 Pengumuman", Data: "/pengumuman"}})
 		}
+		rows = append(rows, []ethol.InlineButton{{Text: "Agenda 7 hari", Data: "/week"}, {Text: "Pengaturan", Data: "/settings"}})
 		notifier.SetInlineKeyboard(append(rows, []ethol.InlineButton{{Text: "ℹ️ Status", Data: "/status"}, {Text: "❓ Bantuan", Data: "/help"}}))
 		reminders := ethol.NewReminderEngine(auth, courses, academic, notifier)
 		reminders.SetSettingsPath(*statePath + ".reminders.json")

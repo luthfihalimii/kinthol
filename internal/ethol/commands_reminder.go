@@ -42,12 +42,13 @@ func (s *Scanner) handleReminderCommand(args string) string {
 				"• Aktif: %s\n"+
 				"• Reminder Kelas: %s\n"+
 				"• Reminder Tugas: %s\n"+
+				"• Agenda harian: %s\n"+
 				"• Digest Mingguan: %s (%s %02d:00 WIB)\n"+
 				"• Lead Kelas: %d menit\n"+
 				"• Jendela Tugas: %d jam\n\n"+
-				"<i>Kelola: /reminder on|off|class on|off|task on|off|digest on|off|lead &lt;menit&gt;|window &lt;jam&gt;|day &lt;1-7|nama&gt;|hour &lt;0-23&gt;</i>",
+				"<i>Kelola: /reminder on|off|class on|off|task on|off|daily on|off|digest on|off|lead &lt;menit&gt;|window &lt;jam&gt;|day &lt;1-7|nama&gt;|hour &lt;0-23&gt;</i>",
 			boolTag(set.Enabled), boolTag(set.ClassReminder), boolTag(set.TaskReminder),
-			boolTag(set.Digest), day, set.DigestHour, set.ClassLeadMin, set.TaskWindowHr)
+			boolTag(set.Daily), boolTag(set.Digest), day, set.DigestHour, set.ClassLeadMin, set.TaskWindowHr)
 	}
 
 	switch key {
@@ -59,6 +60,8 @@ func (s *Scanner) handleReminderCommand(args string) string {
 		return s.toggleReminderFlag(value, func(set *ReminderSettings, b bool) { set.ClassReminder = b }, display)
 	case "task":
 		return s.toggleReminderFlag(value, func(set *ReminderSettings, b bool) { set.TaskReminder = b }, display)
+	case "daily":
+		return s.toggleReminderFlag(value, func(set *ReminderSettings, b bool) { set.Daily = b }, display)
 	case "digest":
 		return s.toggleReminderFlag(value, func(set *ReminderSettings, b bool) { set.Digest = b }, display)
 	case "lead":

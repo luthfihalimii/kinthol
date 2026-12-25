@@ -92,13 +92,13 @@ func TestReminderEngineWeeklyDigest(t *testing.T) {
 }
 
 func TestReminderEngineCheckOnce(t *testing.T) {
-	now := NowWIB()
+	now := time.Date(2026, 12, 27, 23, 55, 0, 0, WIBLocation)
 	start := now.Add(10 * time.Minute).Format("15:04")
 	end := now.Add(70 * time.Minute).Format("15:04")
 	deadline := now.Add(2 * time.Hour).Format("02-01-2006 15:04")
 
 	dayNames := []string{"Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"}
-	hari := dayNames[int(now.Weekday())]
+	hari := dayNames[int(now.Add(10*time.Minute).Weekday())]
 
 	var (
 		mu       sync.Mutex
@@ -162,6 +162,7 @@ func TestReminderEngineCheckOnce(t *testing.T) {
 	re := NewReminderEngine(auth, courses, academic, notifier)
 
 	path := t.TempDir() + "/reminders.json"
+	re.now = func() time.Time { return now }
 	re.SetSettingsPath(path)
 	if err := re.UpdateSettings(func(s *ReminderSettings) { s.Digest = false }); err != nil {
 		t.Fatal(err)
@@ -179,6 +180,7 @@ func TestReminderEngineCheckOnce(t *testing.T) {
 	}
 
 	reloaded := NewReminderEngine(auth, courses, academic, notifier)
+	reloaded.now = func() time.Time { return now.Add(6 * time.Minute) }
 	reloaded.SetSettingsPath(path)
 	if got := reloaded.CheckOnce(ctx); got != 0 {
 		t.Fatal("duplicate delivery after restart")

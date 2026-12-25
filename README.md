@@ -10,7 +10,7 @@ Lightweight, high-performance automated attendance daemon for E-THOL PENS.
   - `Background Sweep` (outside class windows): scans every 15m across all courses for ad-hoc sessions
 - **Concurrent Scanning**: Worker pool probes courses in parallel (<1.5s/cycle)
 - **Local persistence**: Atomic updates to `attended_keys.json` track confirmed attendance and pending retries. Keep the [runtime files](docs/configuration.md#runtime-files) together across restarts.
-- **Telegram Bot & Alerts**: Notifications on attendance, interactive commands (`/status`, `/check`, `/export`, `/ping`, `/help`), proactive class/task reminders, a weekly digest, and optional forum supergroup topic routing
+- **Telegram Bot & Alerts**: Notifications on attendance, interactive commands (`/status`, `/check`, `/export`, `/ping`, `/help`), proactive class/task reminders, a weekly digest, an optional daily agenda, calendar export, and optional forum supergroup topic routing
 - **Zero Heavy Dependencies**: Pure Go stdlib + streaming HTML tokenizer
 
 ---
@@ -65,7 +65,7 @@ ETHOL_HEALTH_ADDR=
 | `TELEGRAM_NOTIF_THREAD_ID`    | No       | `0`     | Forum topic thread ID where attendance alerts are sent (`0` = general chat)                 |
 | `TELEGRAM_ALLOWED_USER_IDS`   | No       | `""`    | Comma-separated Telegram user IDs allowed to run commands; required for group chats         |
 | `ETHOL_AUTO_PRESENCE`         | No       | `false` | Enable automated presence scanning and submission (`true`, `1`, `yes`)                      |
-| `ETHOL_HEALTH_ADDR`            | No       | `""`    | Optional local health endpoint address, such as `127.0.0.1:8080`                             |
+| `ETHOL_HEALTH_ADDR`            | No       | `""`    | Local health and Prometheus `/metrics` address, such as `127.0.0.1:8080`                             |
 | `ETHOL_BASE_URL`              | No       | `""`    | ETHOL base URL override (staging/testing); defaults to `https://ethol.pens.ac.id`            |
 
 > **Note:** Configuration precedence: **CLI flags > System environment variables > `.env` file**.
@@ -109,6 +109,7 @@ go test -v ./...
 | `-state`                      | `attended_keys.json` | Path to state persistence file                     |
 | `-concurrency`                | `4`                  | Number of concurrent course probe workers          |
 | `-once`                       | `false`              | Run single scan pass and exit                      |
+| `-log-json` | `false` | Emit one structured JSON log entry per line. |
 | `-verbose`                    | `false`              | Enable debug logging                               |
 | `-version`                    | `false`              | Print program version and exit                     |
 
@@ -134,7 +135,12 @@ When `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID` are configured, the daemon listens 
 | `/export`         | All              | Sends the semester attendance recap as a CSV document                            |
 | `/reminder`       | All              | Shows or updates reminder settings (class/task/digest, lead time, schedule)      |
 | `/whoami`         | All              | Displays linked student profile (Name, NRP, ID)                                  |
-| `/today`          | Auto-Presence    | Lists presence keys successfully recorded today                                  |
+| `/today` | All | Today's classes and pending deadlines, plus local attendance when enabled |
+| `/tomorrow`, `/week` | All | Tomorrow's agenda or seven days starting today (WIB) |
+| `/deadline` | All | Countdown to each upcoming pending deadline |
+| `/calendar` | All | Download the seven-day agenda as an iCalendar file |
+| `/settings` | All | Toggle reminders and digests with buttons |
+| `/stats`, `/diagnose` | All | View counters and queues or check the ETHOL session |
 | `/relogin`        | All              | Forces re-authentication with CAS SSO and resets session cookies                 |
 | `/pause`          | Auto-Presence    | Temporarily pauses automatic scheduled scanning                                  |
 | `/resume`         | Auto-Presence    | Resumes automatic scheduled scanning                                             |

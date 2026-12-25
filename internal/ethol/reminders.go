@@ -159,6 +159,21 @@ func (re *ReminderEngine) CheckOnce(ctx context.Context) int {
 	if settings.TaskReminder {
 		sent += re.checkTaskReminders(ctx, now, courses, time.Duration(settings.TaskWindowHr)*time.Hour)
 	}
+	if settings.Daily && now.In(WIBLocation).Hour() >= settings.DigestHour {
+		key := "daily:" + TodayDate(now)
+		if !re.wasSent(key) {
+			events, err := re.academic.agenda(ctx, "/today", now, tahun, semester, courses)
+			if err == nil {
+				err = re.notifier.SendMessage(ctx, formatAgenda("/today", now, events))
+			}
+			if err != nil {
+				slog.Warn("Daily agenda failed", "error", err)
+			} else {
+				re.markSent(key, now)
+				sent++
+			}
+		}
+	}
 	if settings.Digest {
 		sent += re.maybeWeeklyDigest(ctx, now, tahun, semester, courses, settings)
 	}
@@ -282,10 +297,15 @@ func (re *ReminderEngine) checkClassReminders(ctx context.Context, now time.Time
 
 	sent := 0
 	for _, item := range items {
-		if item.DayValue() != dayVal {
+		day := nowWIB
+		switch item.DayValue() {
+		case dayVal:
+		case dayVal%7 + 1:
+			day = nowWIB.AddDate(0, 0, 1)
+		default:
 			continue
 		}
-		start, err := parseClockToTime(item.JamAwal, nowWIB)
+		start, err := parseClockToTime(item.JamAwal, day)
 		if err != nil {
 			continue
 		}
@@ -298,7 +318,7 @@ func (re *ReminderEngine) checkClassReminders(ctx context.Context, now time.Time
 		if c := matchCourse(item, courses); c != nil {
 			name = c.CourseName()
 		}
-		key := fmt.Sprintf("class:%s:%s:%s", TodayDate(nowWIB), item.JamAwal, name)
+		key := fmt.Sprintf("class:%s:%s:%s", TodayDate(start), item.JamAwal, name)
 		if re.wasSent(key) {
 			continue
 		}

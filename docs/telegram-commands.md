@@ -68,7 +68,15 @@ Additionally, all bot commands support human-friendly text aliases (with or with
 - **Description:** Lists all enrolled courses for the active academic semester.
 
 #### `/today`
-- **Description:** Displays recorded attendance for the current day (requires `ETHOL_AUTO_PRESENCE=true`).
+Shows classes and pending deadlines for today in WIB. With automatic attendance enabled, the reply also lists today's local attendance records.
+
+#### `/tomorrow`, `/week`, `/deadline`, `/calendar`
+
+`/tomorrow` shows the next day. `/week` covers today and the following six days. `/deadline` counts down to all known upcoming deadlines for open, unsubmitted tasks. `/calendar` sends the seven-day agenda as an iCalendar `.ics` snapshot with UTC timestamps. Import it in your calendar app. Changes in ETHOL require a new export.
+
+#### `/stats` and `/diagnose`
+
+`/stats` shows process counters and pending queue sizes. `/diagnose` checks the current session against ETHOL and reports the response time. It does not submit attendance.
 
 #### `/jadwal`
 - **Description:** Shows the complete weekly class timetable grouped by day.
@@ -96,9 +104,12 @@ Additionally, all bot commands support human-friendly text aliases (with or with
 - **Description:** Sends the semester attendance recap as a CSV document.
 - **Response:** Uploads `rekap_presensi_<date>.csv` and confirms delivery.
 
-#### `/reminder`
+#### `/settings` and `/reminder`
+
+Open `/settings` for on/off buttons. Both commands accept the same arguments.
+
 - **Description:** Shows reminder settings and lets you change them.
-- **Sub-commands:** `/reminder on|off`, `/reminder class on|off`, `/reminder task on|off`, `/reminder digest on|off`, `/reminder lead <menit>`, `/reminder window <jam>`, `/reminder day <0-6|nama>`, `/reminder hour <0-23>`.
+- **Sub-commands:** `/reminder on|off`, `/reminder class on|off`, `/reminder task on|off`, `/reminder daily on|off`, `/reminder digest on|off`, `/reminder lead <menit>`, `/reminder window <jam>`, `/reminder day <0-6|nama>`, `/reminder hour <0-23>`.
 - **Persistence:** Settings are stored in `<state>.reminders.json` and survive restarts.
 
 ---
@@ -123,6 +134,7 @@ When Telegram is configured, the daemon polls the schedule and task list every 5
 
 - **Class start:** sent when a class begins within the configured lead time (default 15 minutes).
 - **Task deadline:** sent when a pending assignment is due within the configured window (default 24 hours).
+- **Daily agenda** is off by default. Enable it with `/settings daily on`. The first successful poll at or after the shared digest hour (07:00 WIB by default) sends today’s classes and pending deadlines. Weekly and daily summaries can both arrive on the same day.
 - **Weekly digest:** on the configured day/hour (default Monday 07:00 WIB), summarising semester attendance, assignments due within 7 days, and the day's schedule.
 
 Lead time, task window, digest day/hour, and each reminder type can be changed via `/reminder`.

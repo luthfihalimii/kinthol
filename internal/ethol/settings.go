@@ -12,6 +12,7 @@ type ReminderSettings struct {
 	Enabled       bool `json:"enabled"`
 	ClassReminder bool `json:"class_reminder"`
 	TaskReminder  bool `json:"task_reminder"`
+	Daily         bool `json:"daily"`
 	Digest        bool `json:"digest"`
 	DigestDay     int  `json:"digest_day"`
 	DigestHour    int  `json:"digest_hour"`

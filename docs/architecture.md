@@ -73,7 +73,7 @@ The file saves three types of data:
 The scanner snapshots the retry queue before processing open sessions. Each key goes through either the normal submission path or the pending queue once per scan. New failures wait until a later scan. A retry skips a key already recorded under its raw value or today's dated value. The HTTP client can still retry transient gateway or transport errors. A crash after remote acceptance but before the local save can also lead to a repeated request.
 
 The write operation uses a temporary file and an atomic rename.
-A failed write rolls back the corresponding change in memory. The daemon refuses to overwrite an empty or malformed state file. Restore a known-good backup before restarting. On startup, dated records older than 365 days expire along with matching raw keys. Legacy keys without a dated counterpart remain available for duplicate detection.
+A failed write rolls back the corresponding change in memory. The daemon refuses to overwrite an empty or malformed state file. Restore a known-good backup before restarting. On startup and on the first successful save after each WIB midnight, dated records older than 365 days expire along with matching raw keys. Legacy keys without a dated counterpart remain available for duplicate detection.
 
 A failed course check, an unconfirmed submission or a persistence error makes the scan unsuccessful. The error distinguishes a partial result from a failure of every course check. HTTP 200 alone never confirms attendance.
 
@@ -116,4 +116,4 @@ The software uses standard Go concurrency primitives:
 
 Schedule, task, material, video, exam and announcement requests share a TTL cache per resource. Concurrent misses for the same endpoint wait for the current fetch. Each waiter can cancel independently. A failed fetch leaves the cache empty and a waiter may retry. Course data uses both the course number and schema. The attendance cache has a generation counter so an in-flight fetch cannot repopulate it after a successful submission invalidates it.
 
-Manual and scheduled scans share one locked execution path. Status counts each completed attempt once. Partial failures increment both the failure and partial counters. The state manager sorts attendance keys and encodes the records map under the write lock, preserving rollback on save failures. Legacy entries without metadata may appear as key-only records in the next JSON snapshot.
+Manual and scheduled scans share one locked execution path. Status counts each completed attempt once. Partial failures increment both the failure and partial counters. The state manager reuses sorted attendance keys until an addition or expiry and encodes the records map under the write lock, preserving rollback on save failures. Legacy entries without metadata may appear as key-only records in the next JSON snapshot.

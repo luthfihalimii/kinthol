@@ -230,6 +230,16 @@ func (tn *TelegramNotifier) processUpdate(ctx context.Context, u tgUpdate, handl
 		tn.markupMu.RLock()
 		markup := tn.replyMarkup
 		tn.markupMu.RUnlock()
+		if cmd == "/settings" {
+			markup = &tgInlineKeyboardMarkup{InlineKeyboard: [][]InlineButton{
+				{{Text: "Aktifkan", Data: "/settings on"}, {Text: "Jeda", Data: "/settings off"}},
+				{{Text: "Kelas ✓", Data: "/settings class on"}, {Text: "Kelas ✕", Data: "/settings class off"}},
+				{{Text: "Tugas ✓", Data: "/settings task on"}, {Text: "Tugas ✕", Data: "/settings task off"}},
+				{{Text: "Harian ✓", Data: "/settings daily on"}, {Text: "Harian ✕", Data: "/settings daily off"}},
+				{{Text: "Mingguan ✓", Data: "/settings digest on"}, {Text: "Mingguan ✕", Data: "/settings digest off"}},
+				{{Text: "Kembali", Data: "/help"}},
+			}}
+		}
 
 		var toDelete []int64
 

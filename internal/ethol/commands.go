@@ -12,7 +12,7 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd, args string) s
 	devLog("Handling Telegram command", "cmd", cmd)
 	if s.presence == nil {
 		switch cmd {
-		case "/pause", "/resume", "/today", "/check":
+		case "/pause", "/resume", "/check":
 			return "⚠️ <b>Auto-presensi tidak aktif.</b>"
 		}
 	}
@@ -22,15 +22,22 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd, args string) s
 
 	case "/help", "/start":
 		title := "Ethold Bot"
-		extra := "• /check - Jalankan scanning presensi sekarang\n• /presensi_kelas - Daftar kehadiran sesi aktif\n• /today - Presensi hari ini\n• /pause - Jeda pemindaian\n• /resume - Lanjutkan pemindaian\n"
+		extra := "• /check - Jalankan scanning presensi sekarang\n• /presensi_kelas - Daftar kehadiran sesi aktif\n• /pause - Jeda pemindaian\n• /resume - Lanjutkan pemindaian\n"
 		if s.presence == nil {
 			title = "ETHOL Bot (Info Akademik)"
 			extra = ""
 		}
+
+		if s.academic == nil && s.state != nil {
+			extra += "• /today - Presensi hari ini\n"
+		}
+		if s.academic != nil {
+			extra += "• /today /tomorrow /week - Agenda kelas dan tugas\n• /deadline - Hitung mundur tenggat\n• /calendar - Ekspor kalender 7 hari\n"
+		}
 		return "🤖 <b>" + title + "</b>\n\n" +
 			"Perintah yang tersedia:\n" +
 			"• /status - Status daemon dan sistem\n" +
-			"• /debug - Diagnostik sistem dan informasi debug\n" +
+			"• /settings - Tombol pengaturan pengingat\n• /stats - Statistik pemindaian dan notifikasi\n• /diagnose - Periksa koneksi ETHOL\n• /debug - Diagnostik sistem dan informasi debug\n" +
 			"• /courses - Daftar mata kuliah yang terdaftar\n" +
 			"• /jadwal - Jadwal perkuliahan hari ini & minggu ini\n" +
 			"• /ujian - Jadwal ujian online (UTS & UAS)\n" +
@@ -151,17 +158,29 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd, args string) s
 		}
 		return strings.TrimRight(b.String(), "\n")
 
+	case "/tomorrow", "/week", "/calendar", "/deadline":
+		return s.agendaCommand(ctx, cmd)
 	case "/today":
+		agenda := ""
+
+		if s.academic != nil {
+			agenda = s.agendaCommand(ctx, cmd)
+			if s.state == nil {
+				return agenda
+			}
+			agenda += "\n\n"
+		}
 		if s.state == nil {
 			return "⚠️ <b>Auto-presensi tidak aktif.</b>"
 		}
 		todayStr := TodayDate(NowWIB())
 		todayRecs := s.state.RecordsWithPrefix(todayStr + "_")
 		if len(todayRecs) == 0 {
-			return fmt.Sprintf("📅 <b>Presensi Hari Ini (%s):</b>\nBelum ada presensi yang tercatat hari ini.", todayStr)
+			return agenda + fmt.Sprintf("📅 <b>Presensi Hari Ini (%s):</b>\nBelum ada presensi yang tercatat hari ini.", todayStr)
 		}
 		var b strings.Builder
 		b.Grow(len(todayRecs) * 64)
+		b.WriteString(agenda)
 		fmt.Fprintf(&b, "📅 <b>Presensi Hari Ini (%s) - Total %d:</b>\n\n", todayStr, len(todayRecs))
 		for i, rec := range todayRecs {
 			cleanKey := strings.TrimPrefix(rec.Key, todayStr+"_")
@@ -202,7 +221,19 @@ func (s *Scanner) HandleTelegramCommand(ctx context.Context, cmd, args string) s
 
 	case "/jadwal", "/ujian", "/tugas", "/materi", "/pengumuman", "/presensi_kelas", "/rekap", "/export":
 		return s.academicCommand(ctx, cmd)
-	case "/reminder":
+	case "/stats":
+		st := s.Status()
+		return fmt.Sprintf("<b>Statistik sejak startup</b>\nScan berhasil %d · gagal %d (sebagian %d)\nPresensi berhasil %d · gagal %d\nNotifikasi gagal %d\nAntrean presensi %d · notifikasi belum ditandai dibaca %d", st.SuccessfulScans, st.FailedScans, st.PartialScans, st.SuccessfulSubmit, st.FailedSubmit, st.FailedNotifications, st.PendingSubmissions, st.PendingReads)
+	case "/diagnose":
+		if s.auth == nil {
+			return "Koneksi ETHOL tidak tersedia."
+		}
+		start := time.Now()
+		if _, err := s.auth.fetchUserInfo(ctx); err != nil {
+			return "❌ Gagal memvalidasi sesi ETHOL. Periksa koneksi atau coba /relogin."
+		}
+		return fmt.Sprintf("Sesi ETHOL valid · %d ms", time.Since(start).Milliseconds())
+	case "/settings", "/reminder":
 		return s.handleReminderCommand(args)
 
 	case "/relogin":

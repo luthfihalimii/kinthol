@@ -334,6 +334,14 @@ func (tn *TelegramNotifier) SendDocument(ctx context.Context, filename string, c
 
 var commandTextAliases = map[string]string{
 	// Keyboard buttons & friendly text
+	"tomorrow": "/tomorrow",
+	"week":     "/week",
+	"deadline": "/deadline",
+	"calendar": "/calendar",
+	"stats":    "/stats",
+	"diagnose": "/diagnose",
+	"settings": "/settings",
+
 	"📅 jadwal":         "/jadwal",
 	"jadwal":           "/jadwal",
 	"schedule":         "/jadwal",
