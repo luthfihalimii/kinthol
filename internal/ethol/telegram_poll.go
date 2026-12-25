@@ -338,6 +338,8 @@ func (tn *TelegramNotifier) StartCommandPoller(ctx context.Context, handler func
 	}
 	slog.Info("Starting Telegram command poller")
 	offset := tn.loadUpdateOffset()
+	const initialDelay = 3 * time.Second
+	delay := initialDelay
 
 	// Telegram acknowledges earlier updates on the next getUpdates request.
 	defer tn.deleteWg.Wait()
@@ -367,8 +369,11 @@ func (tn *TelegramNotifier) StartCommandPoller(ctx context.Context, handler func
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(3 * time.Second):
+			case <-time.After(calculateJitter(delay, 0.20)):
 			}
+			delay = min(2*delay, time.Minute)
+		} else {
+			delay = initialDelay
 		}
 	}
 }

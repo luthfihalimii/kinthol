@@ -104,7 +104,7 @@ The software uses standard Go concurrency primitives:
   A fixed number of worker goroutines read from this channel.
   The default worker count is 4.
 - **Background Tasks:** The daemon waits for the command poller, notifications, reminders and health server to stop before releasing its state lock. Single-pass mode skips these services.
-  - The Telegram command poller handles updates in order and saves the offset after each completed command. An interrupted command may be replayed.
+  - The Telegram command poller handles updates in order and saves the offset after each completed command. An interrupted command may be replayed. Consecutive polling failures double the base delay from 3 seconds up to 60 seconds, with ±20% jitter. A successful poll resets the delay. Cancellation interrupts the wait.
   - The reminder engine persists successful sends and retries failed reminders while they remain due.
   - The notification poller checks ETHOL system alerts. On first use it captures unread IDs as a baseline. Later starts restore the most recent 1,000 IDs and any outstanding read acknowledgements. Presence scanning operates independently via schedule windows; `PRESENSI` system notifications are acknowledged without triggering scans or alerts. Task (`TUGAS`) and other alerts are delivered to Telegram before ETHOL is asked to mark them read. A failed send leaves the alert unread for a later poll. A failed acknowledgement is retried separately.
 - **Locks:**

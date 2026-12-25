@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -454,6 +457,31 @@ func FuzzCASForm(f *testing.F) {
 		_, fields, err := extractCASForm(strings.NewReader(raw))
 		if err == nil && fields == nil {
 			t.Fatal("missing field map")
+		}
+	})
+}
+
+func TestTelegramPollBackoffAndReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var calls []time.Time
+		client := &http.Client{Transport: &testRoundTripper{fn: func(*http.Request) (*http.Response, error) {
+			calls = append(calls, time.Now())
+			switch len(calls) {
+			case 8:
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":[]}`))}, nil
+			case 10:
+				cancel()
+			}
+			return nil, &net.DNSError{Err: "offline"}
+		}}}
+		NewTelegramNotifier(client, "https://example.invalid", "token", "1").StartCommandPoller(ctx, nil)
+		for i, sec := range []int{3, 6, 12, 24, 48, 60, 60, 0, 3} {
+			want := time.Duration(sec) * time.Second
+			if got := calls[i+1].Sub(calls[i]); got < want*8/10 || got > want*12/10 {
+				t.Fatalf("poll %d delay %v, expected %v with jitter", i, got, want)
+			}
 		}
 	})
 }
