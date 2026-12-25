@@ -40,28 +40,66 @@ jobs:
           go-version-file: "go.mod"
           check-latest: true
 
-      - name: Run tests
+      - name: Test both builds and report coverage
         run: |
-          go test -v ./...
-          go test -tags dev -v ./...
-          go test -race ./...
-          go vet ./...
+          for tag in "" dev; do
+            profile="$RUNNER_TEMP/coverage-${tag:-default}.out"
+            go build -tags "$tag" ./...
+            go vet -tags "$tag" ./...
+            go test -tags "$tag" -race -coverprofile="$profile" ./...
+            echo "### Coverage ${tag:-default}" >> "$GITHUB_STEP_SUMMARY"
+            go tool cover -func="$profile" | tail -1 >> "$GITHUB_STEP_SUMMARY"
+          done
 
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.1.6
+          version: v2.16.0
 
-      - name: Run golangci-lint (dev)
-        uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.1.6
+          version: v2.16.0
           args: --build-tags dev
 
-      - name: Build binary check
+      - name: Check dead code and dependencies
         run: |
-          go build -v ./cmd/ethold
-          go build -tags dev -v ./cmd/ethold
+          go install golang.org/x/tools/cmd/deadcode@v0.54.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          for tag in "" dev; do
+            deadcode -tags "$tag" ./... | tee "$RUNNER_TEMP/deadcode.txt"
+            test ! -s "$RUNNER_TEMP/deadcode.txt"
+            govulncheck -tags "$tag" ./...
+          done
+        shell: bash
+
+      - name: Compare benchmarks with base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          for dir in "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"; do
+            (cd "$dir" && go test -run='^$' -bench=. -benchmem -count=6 -benchtime=200ms ./internal/ethol) > "$dir/bench.txt"
+          done
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          go run golang.org/x/perf/cmd/benchstat@latest "$RUNNER_TEMP/base/bench.txt" bench.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cross-compile dev builds for release targets
+        env:
+          CGO_ENABLED: "0"
+          GOARM: "7"
+        run: |
+          for target in linux/amd64 linux/arm64 linux/arm darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            echo "Building $target"
+            GOOS=${target%/*} GOARCH=${target#*/} go build -tags dev -o "$RUNNER_TEMP/ethold-dev" ./cmd/ethold
+          done
+
+      - name: Verify release archives
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: v2.8.2
+          args: release --snapshot --clean --skip=publish,before
 
   docker:
     name: Build & Push Dev Container
@@ -89,6 +127,13 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+
+      - name: Verify default container
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

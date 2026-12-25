@@ -23,22 +23,36 @@ jobs:
           go-version-file: "go.mod"
           check-latest: true
 
-      - name: Run tests
+      - name: Test both builds and report coverage
         run: |
-          go test -v ./...
-          go test -tags dev -v ./...
-          go test -race ./...
-          go vet ./...
+          for tag in "" dev; do
+            profile="$RUNNER_TEMP/coverage-${tag:-default}.out"
+            go build -tags "$tag" ./...
+            go vet -tags "$tag" ./...
+            go test -tags "$tag" -race -coverprofile="$profile" ./...
+            echo "### Coverage ${tag:-default}" >> "$GITHUB_STEP_SUMMARY"
+            go tool cover -func="$profile" | tail -1 >> "$GITHUB_STEP_SUMMARY"
+          done
 
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.1.6
+          version: v2.16.0
 
-      - name: Build binaries
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+          args: --build-tags dev
+
+      - name: Check dead code and dependencies
         run: |
-          go build ./cmd/ethold
-          go build -tags dev ./cmd/ethold
+          go install golang.org/x/tools/cmd/deadcode@v0.54.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          for tag in "" dev; do
+            deadcode -tags "$tag" ./... | tee "$RUNNER_TEMP/deadcode.txt"
+            test ! -s "$RUNNER_TEMP/deadcode.txt"
+            govulncheck -tags "$tag" ./...
+          done
+        shell: bash
 
   binaries:
     name: Release Multi-Arch Binaries
