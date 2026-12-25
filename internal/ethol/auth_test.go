@@ -515,3 +515,16 @@ func TestCASRejectsUntrustedForm(t *testing.T) {
 		}
 	}
 }
+
+func TestCASLoginOrigin(t *testing.T) {
+	auth := NewAuthManager(http.DefaultClient, DefaultBaseURL, "", "")
+	for _, origin := range []string{"https://login.pens.ac.id", "http://login.pens.ac.id", "https://login.pens.ac.id.invalid", "https://user@login.pens.ac.id", "https://login.pens.ac.id:8443"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, origin+"/cas/login", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if auth.allowedCAS(req.URL) != (origin == "https://login.pens.ac.id") {
+			t.Errorf("unexpected CAS trust decision for %s", origin)
+		}
+	}
+}

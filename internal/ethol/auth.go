@@ -118,7 +118,7 @@ func (a *AuthManager) allowedCAS(u *url.URL) bool {
 	if u.User != nil {
 		return false
 	}
-	if u.Scheme == "https" && u.Host == "online.mis.pens.ac.id" {
+	if u.Scheme == "https" && (u.Host == "login.pens.ac.id" || u.Host == "online.mis.pens.ac.id") {
 		return true
 	}
 	return (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1") && a.baseURL == u.Scheme+"://"+u.Host
