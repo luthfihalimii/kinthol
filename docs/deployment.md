@@ -48,6 +48,7 @@ The `docker-compose.yml` file defines:
 
 Set `ETHOL_HEALTH_ADDR=127.0.0.1:8080` for local health endpoints:
 
+- `/metrics` serves Prometheus text metrics.
 - `/healthz`: process is serving HTTP.
 - `/readyz`: authentication completed. Active scanning also requires a successful scan in the last 30 minutes. Paused and academic-only modes omit this scan check.
 
@@ -90,3 +91,36 @@ Run directly with flags or environment variables:
 ```bash
 ./ethold --config .env --state attended_keys.json
 ```
+
+### Monitoring
+
+For Prometheus on the same host, add this job under `scrape_configs`. The health listener is disabled until you set `ETHOL_HEALTH_ADDR`. Loopback inside a container is local to its network namespace.
+
+```yaml
+scrape_configs:
+  - job_name: ethold
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+```
+
+In Grafana, select Prometheus and graph `ethold_heap_alloc_bytes`, `ethold_goroutines`, `ethold_pending_reads` and `ethold_pending_submissions`. Compare `rate(ethold_cache_hits_total[5m])` with `rate(ethold_cache_misses_total[5m])`. The HTTP counters include retries on the ETHOL client. Failures include transport errors and HTTP status 400 or higher. Mean time to response headers in seconds is
+
+```promql
+rate(ethold_http_duration_seconds_sum[5m]) / rate(ethold_http_requests_total[5m])
+```
+
+With the daemon ready, run `HEALTH_PORT=8080 make load` using k6. Five virtual users check all three local endpoints for ten seconds. Every check must pass and p95 must stay below 250 ms. This measures the monitoring listener only.
+
+### Verify and upgrade a binary release
+
+Download the archive, `checksums.txt` and `checksums.txt.sigstore.json` from the same signed release. Set `TAG` to its exact tag and `ARCHIVE` to the downloaded filename. Run these commands in the download directory with Cosign and GNU coreutils.
+
+```sh
+set -eu
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/luthfihalimii/kinthol/.github/workflows/release.yml@refs/tags/$TAG" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+awk -v file="$ARCHIVE" '$2 == file {print}' checksums.txt | sha256sum -c -
+```
+
+Stop on verification failure. Stop the daemon, back up its state as described above and keep the old binary. Replace the binary, restart with automatic attendance disabled and check `/readyz` and `/diagnose`. Confirm the active semester and pending queue before restoring the previous scan setting. For a downgrade follow the rollback procedure above.

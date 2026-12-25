@@ -55,6 +55,9 @@ jobs:
         shell: bash
 
   binaries:
+    permissions:
+      contents: write
+      id-token: write
     name: Release Multi-Arch Binaries
     needs: test
     runs-on: ubuntu-latest
@@ -69,6 +72,17 @@ jobs:
         with:
           go-version-file: "go.mod"
           check-latest: true
+
+      - uses: anchore/sbom-action/download-syft@v0.24.4
+        id: syft
+        with:
+          syft-version: v1.58.0
+      - name: Add Syft to PATH
+        run: dirname "$SYFT" >> "$GITHUB_PATH"
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+
+      - uses: sigstore/cosign-installer@v4.1.4
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7

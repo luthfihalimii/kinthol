@@ -82,8 +82,9 @@ jobs:
             (cd "$dir" && go test -run='^$' -bench=. -benchmem -count=6 -benchtime=200ms ./internal/ethol) > "$dir/bench.txt"
           done
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          go run golang.org/x/perf/cmd/benchstat@latest "$RUNNER_TEMP/base/bench.txt" bench.txt >> "$GITHUB_STEP_SUMMARY"
+          go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce "$RUNNER_TEMP/base/bench.txt" bench.txt | tee "$RUNNER_TEMP/comparison.txt" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+          awk -f scripts/benchmark-gate.awk "$RUNNER_TEMP/comparison.txt"
 
       - name: Cross-compile dev builds for release targets
         env:
@@ -95,11 +96,20 @@ jobs:
             GOOS=${target%/*} GOARCH=${target#*/} go build -tags dev -o "$RUNNER_TEMP/ethold-dev" ./cmd/ethold
           done
 
+      - uses: anchore/sbom-action/download-syft@v0.24.4
+        id: syft
+        with:
+          syft-version: v1.58.0
+      - name: Add Syft to PATH
+        run: dirname "$SYFT" >> "$GITHUB_PATH"
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+
       - name: Verify release archives
         uses: goreleaser/goreleaser-action@v7
         with:
           version: v2.8.2
-          args: release --snapshot --clean --skip=publish,before
+          args: release --snapshot --clean --skip=publish,before,sign
 
   docker:
     env:

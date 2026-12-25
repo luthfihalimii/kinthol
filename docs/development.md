@@ -127,3 +127,5 @@ Adhere to these rules when making changes:
 - Format commit messages as `subsystem: imperative summary` (max 75 chars). Examples: `scanner: fix race on pause flag`, `docs: update api-reference`. This is **not** Conventional Commits format — no parenthesized scopes, no `feat:`/`fix:` prefixes.
 - Keep commits small and bisectable. Each commit must be a single logical unit that compiles and passes tests independently; split refactors, features, and fixes across separate commits.
 - Scan for and eliminate unused or dead code before merging changes. Verify both default and `-tags dev` builds with `deadcode` and `golangci-lint`. Avoid accumulating obsolete structs, fields, unused methods, or dead helpers. Code only referenced in tests belongs in `*_test.go`.
+
+See [Contributing](../CONTRIBUTING.md) for Make targets, benchmark checks and release rehearsals.

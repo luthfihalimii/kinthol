@@ -13,3 +13,5 @@ attended_keys.json.*
 *.reminders.json.sent
 *.telegram-offset
 .session-*
+
+/dist/

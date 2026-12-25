@@ -13,3 +13,7 @@ README.md
 *.tmp
 .session-*
 *.log
+
+.verify.*/
+dist/
+ETHOL.md
