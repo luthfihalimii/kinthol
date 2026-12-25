@@ -195,17 +195,25 @@ func (h *PrettyHandler) appendAttr(buf *bytes.Buffer, groupPrefix string, attr s
 		buf.WriteString(ansiReset)
 	}
 
+	appendValue(buf, safeAttr(nil, attr).Value)
+}
+
+func NewJSONHandler(w io.Writer, level slog.Leveler) slog.Handler {
+	return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level, ReplaceAttr: safeAttr})
+}
+
+func safeAttr(_ []string, attr slog.Attr) slog.Attr {
 	switch attr.Key {
 	case "password", "token", "cookie", "session", "secret", "authorization", "ticket":
-		buf.WriteString("[REDACTED]")
+		attr.Value = slog.StringValue("[REDACTED]")
 	default:
 		if attr.Value.Kind() == slog.KindAny {
 			if err, ok := attr.Value.Any().(error); ok {
 				attr.Value = slog.StringValue(errorText(err))
 			}
 		}
-		appendValue(buf, attr.Value)
 	}
+	return attr
 }
 
 func appendValue(buf *bytes.Buffer, v slog.Value) {

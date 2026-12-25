@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -57,5 +59,31 @@ func TestHealthServerReportsNotReadyBeforeAuthentication(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("ready status = %d, want %d", resp.StatusCode, http.StatusServiceUnavailable)
+	}
+}
+
+func TestMetrics(t *testing.T) {
+	srv, s := setupMockScannerWith10Courses(t)
+	defer srv.Close()
+	if _, err := s.ScanOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := s.academic.GetSchedule(t.Context(), 2024, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.metrics(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	body := w.Body.String()
+	for _, want := range []string{"ethold_scan_success_total 1", "ethold_heap_alloc_bytes ", "ethold_cache_hits_total ", "ethold_http_duration_seconds_sum ", "ethold_pending_submissions 0"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	for _, private := range []string{"Budi", "3120600001", "http://", "/api/", "token"} {
+		if strings.Contains(body, private) {
+			t.Fatal("private metric")
+		}
 	}
 }

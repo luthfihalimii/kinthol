@@ -3,6 +3,7 @@ package ethol
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/url"
@@ -170,5 +171,13 @@ func TestLogSecrets(t *testing.T) {
 	logger.Warn("request failed", "cookie", "PRIVATE", "password", "PRIVATE", "error", &url.Error{Op: "GET", URL: "https://host/?key=PRIVATE", Err: io.EOF})
 	if strings.Contains(out.String(), "PRIVATE") {
 		t.Fatal("secret in output")
+	}
+}
+
+func TestJSONLogRedaction(t *testing.T) {
+	var b bytes.Buffer
+	slog.New(NewJSONHandler(&b, slog.LevelInfo)).Info("test", "token", "private", "error", &url.Error{URL: "https://example.invalid/private", Err: io.EOF})
+	if !json.Valid(b.Bytes()) || strings.Contains(b.String(), "private") || !strings.Contains(b.String(), "REDACTED") {
+		t.Fatal("unsafe JSON log")
 	}
 }

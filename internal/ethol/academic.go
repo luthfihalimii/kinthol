@@ -26,6 +26,7 @@ type listEntry[T any] struct {
 }
 
 type AcademicManager struct {
+	hits, misses           atomic.Uint64
 	attendanceVersion      uint64
 	lastPoll, pendingReads atomic.Int64
 	loading                map[string]chan struct{}
@@ -195,6 +196,7 @@ func cachedList[K comparable, T any](ctx context.Context, am *AcademicManager, c
 		am.mu.Lock()
 		if e, ok := cache[key]; ok && time.Since(e.timestamp) < am.ttl {
 			am.mu.Unlock()
+			am.hits.Add(1)
 			return e.items, nil
 		}
 		if done, busy := am.loading[endpoint]; busy {
@@ -210,6 +212,7 @@ func cachedList[K comparable, T any](ctx context.Context, am *AcademicManager, c
 				continue
 			}
 		}
+		am.misses.Add(1)
 		am.loading[endpoint] = nil
 		am.mu.Unlock()
 
@@ -282,6 +285,7 @@ courseLoop:
 		am.mu.RUnlock()
 
 		if cached && time.Since(entry.timestamp) < am.ttl {
+			am.hits.Add(1)
 			results[i] = entry.items
 			continue
 		}

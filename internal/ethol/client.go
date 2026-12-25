@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -73,8 +74,10 @@ var browserProfiles = []browserProfile{
 }
 
 type headerTransport struct {
-	base    http.RoundTripper
-	profile browserProfile
+	requests, failures atomic.Uint64
+	elapsed            atomic.Int64
+	base               http.RoundTripper
+	profile            browserProfile
 }
 
 const (
@@ -102,6 +105,13 @@ func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		start := time.Now()
 		resp, err := t.base.RoundTrip(req)
 		dur := time.Since(start)
+		if isTargetHost(req.URL.Hostname()) {
+			t.requests.Add(1)
+			t.elapsed.Add(int64(dur))
+			if err != nil || resp == nil || resp.StatusCode >= 400 {
+				t.failures.Add(1)
+			}
+		}
 		status := 0
 		if resp != nil {
 			status = resp.StatusCode
