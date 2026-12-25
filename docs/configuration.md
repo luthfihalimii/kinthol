@@ -38,6 +38,7 @@ The table below lists all supported environment variables:
 | `TELEGRAM_NOTIF_THREAD_ID`   | No       | `0`     | Forum topic thread ID where notifications and alerts are posted.                                |
 | `TELEGRAM_ALLOWED_USER_IDS`  | No       | `""`    | Comma-separated Telegram user IDs allowed to run commands; required for group chats.             |
 | `ETHOL_HEALTH_ADDR`          | No       | `""`    | Optional local health endpoint address, e.g. `127.0.0.1:8080`.                                  |
+| `ETHOL_BASE_URL`             | No       | `""`    | ETHOL base URL override for staging/testing; defaults to `https://ethol.pens.ac.id`.            |
 | `ETHOL_AUTO_PRESENCE`        | No       | `false` | Enables automated attendance scanning and submission (`true`, `1`, `yes`). Disabled by default. |
 
 > **Note:** Both `ETHOL_EMAIL` and `ETHOL_PASSWORD` are required (via flag, system env, or file).
@@ -70,7 +71,6 @@ You can control the application using command line flags:
 | ------------------------------- | -------------------- | --------------------------------------------------------------------- |
 | `--config`                      | `.env`               | Path to the configuration file (optional if env vars/flags provided). |
 | `--username`                    | None                 | ETHOL CAS username or NRP.                                            |
-| `--password`                    | None                 | ETHOL CAS password.                                                   |
 | `--telegram-token`              | None                 | Telegram bot token.                                                   |
 | `--telegram-chat-id`            | None                 | Telegram chat ID.                                                     |
 | `--telegram-command-thread-id`  | `0`                  | Forum topic thread ID where bot commands are accepted.                |
@@ -83,10 +83,10 @@ You can control the application using command line flags:
 
 ### Example Flag Commands
 
-Run directly with CLI credentials:
+Run directly with a CLI username (password comes from `.env` or the environment):
 
 ```bash
-./ethold --username 1234567890 --password secret_password_here --once
+./ethold --username 1234567890 --once
 ```
 
 Run one scan with verbose logging:
@@ -110,3 +110,22 @@ Run with 8 worker threads and a custom state file:
 - **Color Support**: ANSI colors are enabled on interactive terminals (TTY).
 - **Auto-Suppression**: Colors are automatically stripped when stdout is redirected, piped to another process, or when `NO_COLOR` / `TERM=dumb` is set.
 - **Docker**: Containers run non-TTY stdout by default. To preserve colors in Docker Compose logs, enable `tty: true` on the service.
+
+## Runtime files
+
+Use a separate writable state path per account and bot. Keep the entire directory private. The session contains credentials and reminder history may contain task titles.
+
+| Suffix appended to `--state` | Contents |
+|---|---|
+| `.session` | Login, NRP and session cookies |
+| `.lock` | Exclusive attendance lock on Unix and Windows |
+| `.telegram-offset` | Next Telegram update to process |
+| `.notifications.json` | Recent notification IDs and pending ETHOL read acknowledgements |
+| `.reminders.json` | Reminder settings |
+| `.reminders.json.sent` | Confirmed reminder history |
+
+Telegram requests retry throttling once using `retry_after`, subject to cancellation and a one-minute wait limit. Gateway errors receive one application-level retry. A crash between remote acceptance and local persistence can still produce a duplicate. Back up the directory while the daemon is stopped.
+
+## Local testing
+
+The test binary alone reads `ETHOL_SOAK_DURATION`. It accepts positive Go durations up to `72h`. Leave it unset for the 100-cycle test. Set it only on the soak command and choose a longer test timeout. See [performance testing](performance.md).

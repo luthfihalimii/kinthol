@@ -9,8 +9,8 @@ Lightweight, high-performance automated attendance daemon for E-THOL PENS.
   - `Active Session` (class hours with lead/trail margins): scans every 60s, targeted to active course
   - `Background Sweep` (outside class windows): scans every 15m across all courses for ad-hoc sessions
 - **Concurrent Scanning**: Worker pool probes courses in parallel (<1.5s/cycle)
-- **Zero Loss Persistence**: Atomic state updates (`attended_keys.json`) prevent duplicate attendance
-- **Telegram Bot & Alerts**: Notifications on attendance, interactive commands (`/status`, `/check`, `/ping`, `/help`), and optional forum supergroup topic routing
+- **Local persistence**: Atomic updates to `attended_keys.json` track confirmed attendance and pending retries. Keep the [runtime files](docs/configuration.md#runtime-files) together across restarts.
+- **Telegram Bot & Alerts**: Notifications on attendance, interactive commands (`/status`, `/check`, `/export`, `/ping`, `/help`), proactive class/task reminders, a weekly digest, and optional forum supergroup topic routing
 - **Zero Heavy Dependencies**: Pure Go stdlib + streaming HTML tokenizer
 
 ---
@@ -66,9 +66,10 @@ ETHOL_HEALTH_ADDR=
 | `TELEGRAM_ALLOWED_USER_IDS`   | No       | `""`    | Comma-separated Telegram user IDs allowed to run commands; required for group chats         |
 | `ETHOL_AUTO_PRESENCE`         | No       | `false` | Enable automated presence scanning and submission (`true`, `1`, `yes`)                      |
 | `ETHOL_HEALTH_ADDR`            | No       | `""`    | Optional local health endpoint address, such as `127.0.0.1:8080`                             |
+| `ETHOL_BASE_URL`              | No       | `""`    | ETHOL base URL override (staging/testing); defaults to `https://ethol.pens.ac.id`            |
 
 > **Note:** Configuration precedence: **CLI flags > System environment variables > `.env` file**.
-> Credentials can also be supplied via `-username` and `-password` CLI flags.
+> The username can also be supplied via the `-username` CLI flag; the password must come from `.env` or an environment variable (never a CLI flag, which is visible in process listings).
 > `ETHOL_AUTO_PRESENCE` is configured exclusively via environment variable or `.env` file (no CLI flag).
 > Without `ETHOL_AUTO_PRESENCE=true`, the daemon runs in **academic-only mode** (Telegram queries active, no presence scanning or submission).
 
@@ -101,7 +102,6 @@ go test -v ./...
 | ----------------------------- | -------------------- | -------------------------------------------------- |
 | `-config`                     | `.env`               | Path to .env config file                           |
 | `-username`                   | `""`                 | ETHOL CAS username or NRP override                 |
-| `-password`                   | `""`                 | ETHOL CAS password override                        |
 | `-telegram-token`             | `""`                 | Telegram bot token override                        |
 | `-telegram-chat-id`           | `""`                 | Telegram chat ID override                          |
 | `-telegram-command-thread-id` | `0`                  | Telegram forum topic thread ID for commands        |
@@ -132,6 +132,7 @@ When `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID` are configured, the daemon listens 
 | `/presensi_kelas` | Auto-Presence    | Displays live attendance roster and count for active class sessions              |
 | `/rekap`          | All              | Official attendance rate and per-course session breakdown                        |
 | `/export`         | All              | Sends the semester attendance recap as a CSV document                            |
+| `/reminder`       | All              | Shows or updates reminder settings (class/task/digest, lead time, schedule)      |
 | `/whoami`         | All              | Displays linked student profile (Name, NRP, ID)                                  |
 | `/today`          | Auto-Presence    | Lists presence keys successfully recorded today                                  |
 | `/relogin`        | All              | Forces re-authentication with CAS SSO and resets session cookies                 |
@@ -263,3 +264,7 @@ services:
 volumes:
   state:
 ```
+
+## Verification and operations
+
+Run `go test ./...` and `go test -tags dev ./...` for both builds. See [benchmarks and local soak tests](docs/performance.md) for longer runs and [deployment](docs/deployment.md) for readiness, backups and recovery.

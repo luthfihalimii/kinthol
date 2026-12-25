@@ -12,8 +12,10 @@ This document describes each module in the `internal/ethol` package.
 | `courses.go` | Fetches and caches student course registrations. |
 | `presence.go` | Checks course attendance status and submits attendance codes. |
 | `scheduler.go` | Calculates scan intervals based on Western Indonesia Time (WIB). |
-| `scanner.go` | Orchestrates background scanning, worker queues, and daemon lifecycle. |
-| `commands.go` | Routes and formats Telegram bot commands. |
+| `scanner.go` | Plans scans and runs the daemon loop. |
+| `scanner_workers.go`, `scanner_retry.go`, `scanner_status.go` | Run checks, retry pending submissions and record scan outcomes. |
+| `commands.go`, `commands_academic.go`, `commands_reminder.go` | Route Telegram commands and handle academic queries and settings. |
+| `academic_format.go` | Renders academic replies from fetched data. |
 | `academic.go` | Academic manager struct, cache lifecycle, and common utilities. |
 | `academic_schedule.go` | Retrieves timetable schedules, matches active courses, and formats schedule views. |
 | `academic_exams.go` | Queries UTS/UAS exam schedules and formats exam timetables. |
@@ -25,7 +27,8 @@ This document describes each module in the `internal/ethol` package.
 | `debug.go` | Handles the `/debug` Telegram command, reporting runtime diagnostics. |
 | `log.go` | Formats colored, neat CLI log output for `slog`. |
 | `state.go` | Persists attendance keys and records to disk atomically. |
-| `telegram.go` | Sends messages and polls updates using the Telegram Bot API. |
+| `telegram.go`, `telegram_poll.go`, `telegram_notify.go` | Send messages, poll updates and deliver alerts. |
+| `health.go` | Serves liveness and readiness checks. |
 
 ---
 
@@ -157,7 +160,7 @@ This file orchestrates scanning operations, concurrency, and daemon lifecycle.
 ### Key Types
 
 - `Scanner`: The central daemon coordinator.
-- `ScannerStatus`: Snapshot struct containing operational metrics, memory stats, and scan counters.
+- `ScannerStatus`: Snapshot of operational metrics, queue sizes and scan counters.
 
 ### Primary Functions
 
@@ -178,7 +181,7 @@ This file handles routing and response formatting for interactive Telegram bot c
 
 ### Primary Functions
 
-- `(s *Scanner) HandleTelegramCommand(ctx context.Context, cmd string) string`: Routes and executes Telegram bot commands.
+- `(s *Scanner) HandleTelegramCommand(ctx context.Context, cmd, args string) string`: Routes and executes Telegram bot commands.
 
 ---
 
@@ -226,8 +229,8 @@ The academic module queries academic information including timetables, assignmen
 - `(am *AcademicManager) FormatScheduleText(ctx, now, year, semester)`: Formats full schedule message (`academic_schedule.go`).
 - `(am *AcademicManager) FormatTasksText(ctx, courses)`: Formats pending assignments message (`academic_tasks.go`).
 - `(am *AcademicManager) FormatMaterialsText(ctx, courses)`: Formats materials and recorded video links (`academic_materials.go`).
-- `(am *AcademicManager) InitNotificationBaseline(ctx)`: Snapshots existing unread notification IDs on startup without dispatching alerts (`academic_notif.go`).
-- `(am *AcademicManager) StartNotificationPoller(ctx, interval, authFn, onPres, onTask, onOther)`: Periodically polls ETHOL notifications (`academic_notif.go`).
+- `(am *AcademicManager) InitNotificationBaseline(ctx)`: Snapshots existing unread notification IDs on first use without dispatching alerts (`academic_notif.go`).
+- `(am *AcademicManager) StartNotificationPoller(ctx, interval, authFn, onPres, onTask, onOther)`: Polls ETHOL notifications. Delivery callbacks receive the poll context and return an error if delivery fails.
 - `(am *AcademicManager) InvalidateAttendanceCache()`: Clears the attendance stats cache; called after a successful presence submission (`academic.go`).
 - `(am *AcademicManager) CacheStats() AcademicCacheStats`: Returns entry counts for all in-memory caches (`academic.go`).
 
@@ -248,13 +251,14 @@ This file manages disk persistence for recorded attendance keys.
 
 ### Primary Functions
 
-- `NewStateManager(path string) (*StateManager, error)`: Loads existing state and verifies file permissions.
-- `(sm *StateManager) Path() string`: Returns the configured state file path.
+- `NewExclusiveStateManager(path string) (*StateManager, error)`: Loads existing state and verifies file permissions.
 - `(sm *StateManager) Has(key string) bool`: Checks if a key was already recorded.
-- `(sm *StateManager) Count() int`: Returns total count of recorded presence keys.
-- `(sm *StateManager) CountWithPrefix(prefix string) int`: Returns count of keys matching date prefix.
+- `(sm *StateManager) counts(prefix string)` returns the unique attendance total, matching prefix count and pending count under one read lock.
 - `(sm *StateManager) AddRecord(records ...PresenceRecord) error`: Adds records and writes atomically to disk.
 - `(sm *StateManager) RecordsWithPrefix(prefix string) []PresenceRecord`: Returns records matching a date prefix.
+- `(sm *StateManager) AddPending(p PendingSubmission) error`: Queues or updates a failed submission for retry.
+- `(sm *StateManager) RemovePending(key string) error`: Drops a queued submission after success or permanent failure.
+- `(sm *StateManager) Pending() []PendingSubmission`: Returns queued submissions sorted by first-seen time.
 
 ---
 
@@ -268,8 +272,8 @@ This file handles the `/debug` Telegram command.
   - Go runtime version, OS, architecture, PID, CPU count, goroutine count.
   - Memory statistics: `Alloc`, `TotalAlloc`, `Sys`, `HeapInuse`, `HeapObjects`, GC cycles.
   - Daemon state: uptime, concurrency, min/max delay and stagger ranges, scan mode, last scan time.
-  - Storage: state file path, recorded key count, course cache stats, academic cache stats.
-  - CAS session: currently authenticated user info.
+  - Attendance totals, cache counts, partial scans, pending submissions and read acknowledgements.
+  - Session status, last successful notification poll and failed notification count.
 
 ---
 
@@ -286,7 +290,7 @@ This file interfaces with the Telegram Bot API.
 - `NewTelegramNotifier(client, baseURL, token, chatID) *TelegramNotifier`: Creates the notifier.
 - `(tn *TelegramNotifier) SendMessage(ctx, text string) error`: Sends an HTML formatted message.
 - `(tn *TelegramNotifier) SendMessageIDs(ctx context.Context, text string) ([]int64, error)`: Sends formatted message chunks and returns their message IDs.
-- `(tn *TelegramNotifier) SendMessageIDsWithMarkup(ctx context.Context, text string, markup any) ([]int64, error)`: Sends formatted message chunks with optional Telegram reply markup attached to the final chunk.
+- `(tn *TelegramNotifier) SendMessageIDsWithMarkupToThread(ctx context.Context, text string, markup any, threadID int64) ([]int64, error)`: Sends formatted message chunks with optional Telegram reply markup attached to the final chunk.
 - `(tn *TelegramNotifier) EditMessageText(ctx context.Context, messageID int64, text string, markup any) error`: Edits an existing message in-place using Telegram's `editMessageText` endpoint, maintaining inline keyboard buttons.
 - `(tn *TelegramNotifier) SendChatAction(ctx context.Context, action string, threadID int64) error`: Broadcasts a chat action status (e.g. typing) to Telegram.
 - `(tn *TelegramNotifier) SetInlineKeyboard(buttons [][]InlineButton)`: Configures an interactive inline keyboard (`InlineKeyboardMarkup`) attached to command replies, sending slash commands via `callback_query` without user message echoes.
@@ -297,7 +301,7 @@ This file interfaces with the Telegram Bot API.
 - `(tn *TelegramNotifier) NotifyAuthFailure(ctx context.Context, err error) error`: Sends authentication failure alert.
 - `(tn *TelegramNotifier) NotifyStartup(ctx context.Context, info StartupInfo) error`: Sends daemon boot status and operational metadata alert.
 - `(tn *TelegramNotifier) SendDocument(ctx context.Context, filename string, content []byte, caption string, threadID int64) error`: Uploads a document (e.g. CSV export) via Telegram's `sendDocument` endpoint.
-- `(tn *TelegramNotifier) StartCommandPoller(ctx, handler)`: Runs the update polling loop. Fetches updates and dispatches each to a single worker so a slow command never blocks `getUpdates`.
+- `(tn *TelegramNotifier) StartCommandPoller(ctx, handler)`: Runs the update polling loop. Processes each update before advancing the offset and requesting another batch.
 
 ---
 
@@ -323,12 +327,15 @@ Pushes proactive Telegram reminders for upcoming classes and task deadlines.
 
 ### Key Types
 
-- `ReminderEngine`: Holds references to the academic manager, course manager, auth manager, and notifier, plus an in-memory dedupe set.
+- `ReminderEngine`: Holds references to the academic manager, course manager, auth manager, and notifier, plus a persisted history of successful sends.
 
 ### Primary Functions
 
 - `NewReminderEngine(auth, courses, academic, notifier) *ReminderEngine`: Constructs the engine.
 - `(re *ReminderEngine) Run(ctx context.Context, interval time.Duration)`: Polls `CheckOnce` on the given interval (default 5 minutes).
-- `(re *ReminderEngine) CheckOnce(ctx context.Context) int`: Sends due reminders and returns the count. Classes starting within 15 minutes and tasks due within 24 hours are notified once.
+- `(re *ReminderEngine) CheckOnce(ctx context.Context) int`: Sends due reminders and returns the count. Honours the current `ReminderSettings` (enabled flags, class lead time, task window, digest day/hour).
+- `(re *ReminderEngine) SetSettingsPath(path string)`: Loads persisted settings from `<state>.reminders.json`.
+- `(re *ReminderEngine) Settings() ReminderSettings`: Returns a copy of the active settings.
+- `(re *ReminderEngine) UpdateSettings(mut func(*ReminderSettings)) error`: Applies and persists a settings change.
 
-Sent keys are deduplicated in memory and expire after 48 hours.
+Class and digest keys expire after 48 hours. Task keys cover the maximum 336-hour reminder window. Settings live in `settings.go` (`ReminderSettings`).

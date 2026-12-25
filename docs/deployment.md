@@ -49,18 +49,23 @@ The `docker-compose.yml` file defines:
 Set `ETHOL_HEALTH_ADDR=127.0.0.1:8080` for local health endpoints:
 
 - `/healthz`: process is serving HTTP.
-- `/readyz`: authentication completed and scanner state is healthy.
+- `/readyz`: authentication completed. Active scanning also requires a successful scan in the last 30 minutes. Paused and academic-only modes omit this scan check.
 
-Response includes scan and submission counters for basic operational monitoring.
+The JSON from `/readyz` includes scan and submission counters. `partial_scans` is a subset of `failed_scans`. `failed_notifications` counts failed proactive Telegram sends. These counters reset on restart. `pending_submissions` and `pending_reads` show the current queues. `last_notification_poll` is UTC and remains at the zero timestamp until a baseline or poll succeeds. Polling requires Telegram. A stale timestamp alone does not change readiness.
 
 Do not expose this port publicly. Bind to loopback or protect it with network policy.
 
+### Backup and recovery
+
+Stop the daemon before copying its state directory. Keep the main JSON file and its `.notifications.json`, `.reminders.json`, `.reminders.json.sent` and `.telegram-offset` companions together. Protect backups as private data. The `.session` file contains login cookies and can be omitted if a fresh login is possible.
+
+If startup reports invalid state, preserve the damaged file for inspection and restore the last complete backup with the original owner and restrictive permissions. Check the pending queue and compare recent submissions with ETHOL before resuming automatic scans. A stale backup can replay commands and notifications. If the lock is busy, check for a second running instance before restarting.
+
+If health succeeds while readiness fails, check authentication and the latest scan outcome. If pending reads grow after successful sends, check the ETHOL notification endpoint. For repeated send failures, verify the bot's chat and topic permissions. Keep tokens out of diagnostic reports.
+
 ### Resource-Constrained Environments
 
-For low-memory VPS instances or Raspberry Pi devices running small container memory caps (e.g. 64MB):
-- **Soft Memory Limit (`GOMEMLIMIT`):** Set `GOMEMLIMIT=48MiB` to make the Go garbage collector trigger proactively before container cgroup limits are exceeded during transient scan spikes.
-- **Garbage Collection Target (`GOGC`):** Default `GOGC=100` is well-suited for steady-state heap (< 4 MB). In extremely tight setups, `GOGC=80` can be used to trim retained heap between scan cycles at negligible CPU cost.
-- **Docker Compose Memory Limit:** Set `deploy.resources.limits.memory: 64M` alongside `GOMEMLIMIT=48MiB` to enforce a strict memory boundary.
+Use `GOMEMLIMIT=48MiB` as a starting point when testing a 64 MiB container. It is a soft Go runtime target. Measure peak RSS with your actual state size before choosing a hard limit. Large JSON snapshots and HTTP bursts can exceed that target. See [local measurements](performance.md).
 
 ---
 

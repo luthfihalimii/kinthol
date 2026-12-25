@@ -45,8 +45,8 @@ Additionally, all bot commands support human-friendly text aliases (with or with
   - Go version, OS, architecture, PID, CPU count, goroutine count.
   - Memory statistics: heap allocation, GC cycle count.
   - Daemon configuration: worker count, min/max delay and stagger ranges, current scan mode, last scan timestamp.
-  - Storage: state file path, recorded key count, course and academic cache entry counts.
-  - CAS session: authenticated user name and NRP.
+  - Attendance totals, cache counts, partial scans and outstanding submissions.
+  - Session status, last successful notification poll in WIB, failed notifications and pending read acknowledgements. The report omits the user name, NRP and state file path.
 
 #### `/pause`
 - **Description:** Pauses automatic background attendance scanning (requires `ETHOL_AUTO_PRESENCE=true`).
@@ -96,6 +96,11 @@ Additionally, all bot commands support human-friendly text aliases (with or with
 - **Description:** Sends the semester attendance recap as a CSV document.
 - **Response:** Uploads `rekap_presensi_<date>.csv` and confirms delivery.
 
+#### `/reminder`
+- **Description:** Shows reminder settings and lets you change them.
+- **Sub-commands:** `/reminder on|off`, `/reminder class on|off`, `/reminder task on|off`, `/reminder digest on|off`, `/reminder lead <menit>`, `/reminder window <jam>`, `/reminder day <0-6|nama>`, `/reminder hour <0-23>`.
+- **Persistence:** Settings are stored in `<state>.reminders.json` and survive restarts.
+
 ---
 
 ## Action Commands
@@ -116,7 +121,9 @@ Additionally, all bot commands support human-friendly text aliases (with or with
 
 When Telegram is configured, the daemon polls the schedule and task list every 5 minutes and pushes reminders automatically:
 
-- **Class start:** sent when a class begins within 15 minutes.
-- **Task deadline:** sent when a pending assignment is due within 24 hours.
+- **Class start:** sent when a class begins within the configured lead time (default 15 minutes).
+- **Task deadline:** sent when a pending assignment is due within the configured window (default 24 hours).
+- **Weekly digest:** on the configured day/hour (default Monday 07:00 WIB), summarising semester attendance, assignments due within 7 days, and the day's schedule.
 
-Each reminder is delivered once; sent keys are deduplicated in memory and expire after 48 hours.
+Lead time, task window, digest day/hour, and each reminder type can be changed via `/reminder`.
+Successful reminders are recorded in `<state>.reminders.json.sent` across restarts. Class and digest keys expire after 48 hours, task keys after 336 hours. A failed settings write leaves the previous settings active.

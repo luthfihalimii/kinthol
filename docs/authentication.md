@@ -100,9 +100,6 @@ When a complete session reset is necessary, the system clears current user data 
 
 ### Session Persistence
 
-Session cookies are persisted to `<state>.session` after a successful login.
-On startup the daemon loads them and calls `AuthManager.RestoreSession()`, which
-validates the stored session against `/api/auth/validasi-token`. When validation
-succeeds the daemon skips the full CAS login; otherwise it falls back to a fresh
-login. This avoids re-authentication on every restart while the session remains
-valid.
+The daemon writes cookies, the configured login and the validated NRP to `<state>.session` after login, restore and refresh. It checks the login before loading cookies and verifies the returned NRP before accepting a restored session. Old session files without identity metadata, corrupt files and mismatched identities require a fresh login. Attendance history is unchanged by session replacement.
+
+The production CAS form and credential destination must use HTTPS on `online.mis.pens.ac.id`. Local test servers can use their own loopback origin. Development HTTP logs include the host only.

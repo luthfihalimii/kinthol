@@ -65,12 +65,15 @@ The default path is `attended_keys.json`.
                                                      +--------------------+
 ```
 
-The file saves two types of data:
+The file saves three types of data:
 - A list of keys for completed attendance checks (`attended_keys`).
 - Detailed metadata records (`records`) with time, lecturer, and course name.
+- A queue of failed submissions (`pending`) retried on later scan cycles, dropped after 5 attempts or 30 minutes.
 
 The write operation uses a temporary file and an atomic rename.
-This prevents data damage if the service stops during a write.
+A failed write rolls back the corresponding change in memory. The daemon refuses to overwrite an empty or malformed state file. Restore a known-good backup before restarting. On startup, dated records older than 365 days expire along with matching raw keys. Legacy keys without a dated counterpart remain available for duplicate detection.
+
+A failed course check, an unconfirmed submission or a persistence error makes the scan unsuccessful. The error distinguishes a partial result from a failure of every course check. HTTP 200 alone never confirms attendance.
 
 ## Data Flow
 
@@ -98,10 +101,17 @@ The software uses standard Go concurrency primitives:
 - **Worker Pool:** The scanner uses a channel of course items.
   A fixed number of worker goroutines read from this channel.
   The default worker count is 4.
-- **Background Tasks:** Two goroutines run in the background when Telegram is active:
-  - The Telegram command poller processes incoming user messages.
-  - The notification poller checks ETHOL system alerts. On startup, it captures existing unread notifications as a baseline to suppress historical alerts. Presence scanning operates independently via schedule windows; `PRESENSI` system notifications are acknowledged without triggering scans or alerts. Task (`TUGAS`) and other system notifications send a Telegram alert.
+- **Background Tasks:** The daemon waits for the command poller, notifications, reminders and health server to stop before releasing its state lock. Single-pass mode skips these services.
+  - The Telegram command poller handles updates in order and saves the offset after each completed command. An interrupted command may be replayed.
+  - The reminder engine persists successful sends and retries failed reminders while they remain due.
+  - The notification poller checks ETHOL system alerts. On first use it captures unread IDs as a baseline. Later starts restore the most recent 1,000 IDs and any outstanding read acknowledgements. Presence scanning operates independently via schedule windows; `PRESENSI` system notifications are acknowledged without triggering scans or alerts. Task (`TUGAS`) and other alerts are delivered to Telegram before ETHOL is asked to mark them read. A failed send leaves the alert unread for a later poll. A failed acknowledgement is retried separately.
 - **Locks:**
   - `sync.RWMutex` guards cached data in `CourseManager` and `AcademicManager`.
   - `sync.Mutex` guards login calls and file write operations.
   - `atomic.Bool` stores the pause state of the scanner.
+
+## Shared reads and persistence
+
+Schedule, task, material, video, exam and announcement requests share a TTL cache per resource. Concurrent misses for the same endpoint wait for the current fetch. Each waiter can cancel independently. A failed fetch leaves the cache empty and a waiter may retry. Course data uses both the course number and schema. The attendance cache has a generation counter so an in-flight fetch cannot repopulate it after a successful submission invalidates it.
+
+Manual and scheduled scans share one locked execution path. Status counts each completed attempt once. Partial failures increment both the failure and partial counters. The state manager sorts attendance keys and encodes the records map under the write lock, preserving rollback on save failures. Legacy entries without metadata may appear as key-only records in the next JSON snapshot.

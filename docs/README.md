@@ -2,7 +2,7 @@
 
 This document gives an overview of the Ethold project.
 The software runs as a background service.
-It records student attendance automatically on the ETHOL PENS platform.
+It runs in academic-only mode by default. Set `ETHOL_AUTO_PRESENCE=true` to enable automatic attendance.
 
 ## Purpose
 
@@ -27,6 +27,7 @@ Read the documents in this table for more information:
 | [Telegram Commands](telegram-commands.md) | Lists all bot commands and their output. |
 | [Deployment](deployment.md) | Gives instructions for Docker and standalone binary setup. |
 | [Development](development.md) | Explains how to build, test, and change the code. |
+| [Performance](performance.md) | Reproduce the state benchmarks and run a local soak test. |
 
 ## Quick Start
 
@@ -41,7 +42,7 @@ Follow these steps to run the software:
    ```bash
    go build -o ethold ./cmd/ethold
    ```
-4. Run the program for one check:
+4. With automatic attendance enabled, run one scan (this can submit attendance):
    ```bash
    ./ethold --once
    ```

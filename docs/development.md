@@ -18,6 +18,9 @@ You must install these tools on your development computer:
 ├── internal/
 │   └── ethol/                # Single flat package containing all modules
 │       ├── academic.go
+│       ├── academic_format.go
+│       ├── academic_announcements.go
+│       ├── academic_exams.go
 │       ├── academic_attendance.go
 │       ├── academic_materials.go
 │       ├── academic_notif.go
@@ -26,6 +29,8 @@ You must install these tools on your development computer:
 │       ├── auth.go
 │       ├── client.go
 │       ├── commands.go
+│       ├── commands_academic.go
+│       ├── commands_reminder.go
 │       ├── config.go
 │       ├── courses.go
 │       ├── debug.go
@@ -34,8 +39,14 @@ You must install these tools on your development computer:
 │       ├── log.go            # Pretty CLI log handler
 │       ├── presence.go
 │       ├── scanner.go
+│       ├── scanner_retry.go
+│       ├── scanner_status.go
+│       ├── scanner_workers.go
 │       ├── scheduler.go
 │       ├── state.go
+│       ├── state_lock_{unix,windows}.go
+│       ├── telegram_notify.go
+│       ├── telegram_poll.go
 │       └── telegram.go
 ├── docs/                     # Technical documentation
 ├── go.mod
@@ -90,6 +101,8 @@ go test -cover ./...
 ```
 
 ## Running Benchmarks
+
+See [Performance](performance.md) for measurements, profiles and long-running tests.
 
 Measure execution duration and heap allocations across critical paths:
 
