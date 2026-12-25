@@ -734,6 +734,7 @@ func TestScannerComputeScanPlanUnauthorizedRetry(t *testing.T) {
 func TestScannerRetriesPendingSubmissions(t *testing.T) {
 	var (
 		open       atomic.Bool
+		submits    atomic.Int32
 		submitFail atomic.Bool
 	)
 	open.Store(true)
@@ -765,6 +766,7 @@ func TestScannerRetriesPendingSubmissions(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode([]map[string]any{})
 		case "/api/presensi/mahasiswa":
+			submits.Add(1)
 			if submitFail.Load() {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
@@ -797,14 +799,24 @@ func TestScannerRetriesPendingSubmissions(t *testing.T) {
 	scanner.minStagger, scanner.maxStagger = 0, 0
 
 	// First cycle: submission fails, so the key is queued.
-	if attended, err := scanner.ScanOnce(ctx); err == nil || attended != 0 {
+	if attended, err := scanner.ScanCourses(ctx, []Course{{Nomor: 501}, {Nomor: 501}}); err == nil || attended != 0 {
 		t.Fatalf("first scan attended=%d err=%v, want 0", attended, err)
 	}
 	if got := state.Pending(); len(got) != 1 || got[0].Key != "sess-1" {
 		t.Fatalf("pending after failure = %+v", got)
 	}
 
-	// Second cycle: session closed, but the queued key is retried and succeeds.
+	if submits.Load() != 1 {
+		t.Fatalf("first scan submitted %d times", submits.Load())
+	}
+	state, err = NewStateManager(state.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner.state = state
+	if _, err = scanner.ScanOnce(ctx); err == nil || submits.Load() != 2 {
+		t.Fatalf("queued open session: submits=%d err=%v", submits.Load(), err)
+	}
 	open.Store(false)
 	submitFail.Store(false)
 	attended, err := scanner.ScanOnce(ctx)

@@ -29,12 +29,8 @@ func (s *Scanner) enqueuePending(c Course, key string) error {
 
 // retryPending resubmits queued presence keys that failed earlier, giving up
 // after pendingMaxAttempts or pendingMaxAge.
-func (s *Scanner) retryPending(ctx context.Context) (int, error) {
-	if s.state == nil || s.presence == nil {
-		return 0, nil
-	}
-	pend := s.state.Pending()
-	if len(pend) == 0 {
+func (s *Scanner) retryPending(ctx context.Context, pend []PendingSubmission) (int, error) {
+	if len(pend) == 0 || s.presence == nil {
 		return 0, nil
 	}
 
@@ -50,7 +46,7 @@ func (s *Scanner) retryPending(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			return retried, ctx.Err()
 		}
-		if s.state.Has(p.Key) {
+		if s.state.Has(p.Key) || s.state.Has(TodayDate(now)+"_"+p.Key) {
 			if e := s.state.RemovePending(p.Key); e != nil {
 				failures = append(failures, e)
 			}

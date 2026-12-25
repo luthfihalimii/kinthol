@@ -70,6 +70,8 @@ The file saves three types of data:
 - Detailed metadata records (`records`) with time, lecturer, and course name.
 - A queue of failed submissions (`pending`) retried on later scan cycles, dropped after 5 attempts or 30 minutes.
 
+The scanner snapshots the retry queue before processing open sessions. Each key goes through either the normal submission path or the pending queue once per scan. New failures wait until a later scan. A retry skips a key already recorded under its raw value or today's dated value. The HTTP client can still retry transient gateway or transport errors. A crash after remote acceptance but before the local save can also lead to a repeated request.
+
 The write operation uses a temporary file and an atomic rename.
 A failed write rolls back the corresponding change in memory. The daemon refuses to overwrite an empty or malformed state file. Restore a known-good backup before restarting. On startup, dated records older than 365 days expire along with matching raw keys. Legacy keys without a dated counterpart remain available for duplicate detection.
 

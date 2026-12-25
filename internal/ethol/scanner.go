@@ -251,6 +251,14 @@ func (s *Scanner) scanCoursesInternal(ctx context.Context, targetCourses []Cours
 	todayStr := TodayDate(NowWIB())
 
 	var failures []error
+	var pending []PendingSubmission
+	if s.state != nil {
+		pending = s.state.Pending()
+	}
+	handled := make(map[string]bool, len(pending))
+	for _, p := range pending {
+		handled[p.Key] = true
+	}
 	failedChecks := 0
 	for res := range results {
 		if res.err != nil {
@@ -259,9 +267,10 @@ func (s *Scanner) scanCoursesInternal(ctx context.Context, targetCourses []Cours
 			slog.Warn("Failed checking course presence", "course", res.course.CourseName(), "error", res.err)
 			continue
 		}
-		if !res.open || res.key == "" {
+		if !res.open || res.key == "" || handled[res.key] {
 			continue
 		}
+		handled[res.key] = true
 
 		todayKey := todayStr + "_" + res.key
 		if s.state.Has(res.key) || s.state.Has(todayKey) {
@@ -315,7 +324,7 @@ func (s *Scanner) scanCoursesInternal(ctx context.Context, targetCourses []Cours
 		}
 	}
 
-	retried, retryErr := s.retryPending(ctx)
+	retried, retryErr := s.retryPending(ctx, pending)
 	attendedCount += retried
 	if retryErr != nil {
 		failures = append(failures, retryErr)
