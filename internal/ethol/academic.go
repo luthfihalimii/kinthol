@@ -25,7 +25,14 @@ type listEntry[T any] struct {
 	timestamp time.Time
 }
 
+type circuit struct {
+	failures int
+	retryAt  time.Time
+}
+
 type AcademicManager struct {
+	OnPollHealth           func(context.Context, string) error
+	circuits               map[string]circuit
 	hits, misses           atomic.Uint64
 	attendanceVersion      uint64
 	lastPoll, pendingReads atomic.Int64
@@ -199,6 +206,10 @@ func cachedList[K comparable, T any](ctx context.Context, am *AcademicManager, c
 			am.hits.Add(1)
 			return e.items, nil
 		}
+		if c := am.circuits[endpoint]; time.Now().Before(c.retryAt) {
+			am.mu.Unlock()
+			return nil, fmt.Errorf("%s temporarily unavailable", label)
+		}
 		if done, busy := am.loading[endpoint]; busy {
 			if done == nil {
 				done = make(chan struct{})
@@ -225,6 +236,17 @@ func cachedList[K comparable, T any](ctx context.Context, am *AcademicManager, c
 			now := time.Now()
 			am.sweepExpiredLocked(now)
 			cache[key] = listEntry[T]{items: items, timestamp: now}
+			delete(am.circuits, endpoint)
+		} else if ctx.Err() == nil && !errors.Is(err, ErrUnauthorized) {
+			if am.circuits == nil {
+				am.circuits = make(map[string]circuit)
+			}
+			c := am.circuits[endpoint]
+			c.failures++
+			if c.failures >= 3 {
+				c.retryAt = time.Now().Add(time.Minute)
+			}
+			am.circuits[endpoint] = c
 		}
 		if done := am.loading[endpoint]; done != nil {
 			close(done)
@@ -245,7 +267,7 @@ func fetchList[T any](ctx context.Context, client *http.Client, endpoint, label 
 		return nil, fmt.Errorf("fetch %s: %w", label, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return nil, ErrUnauthorized
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -254,6 +276,24 @@ func fetchList[T any](ctx context.Context, client *http.Client, endpoint, label 
 	var items []T
 	if err := decodeList(resp.Body, &items); err != nil {
 		return nil, fmt.Errorf("decode %s: %w", label, err)
+	}
+	for i := range items {
+		valid := true
+		switch item := any(&items[i]).(type) {
+		case *ScheduleItem:
+			valid = item.Hari != "" && item.JamAwal != "" && item.JamAkhir != ""
+		case *TaskItem:
+			valid = item.Title != "" || item.Judul != ""
+		case *MaterialItem:
+			valid = item.ItemTitle() != "" || item.Path != ""
+		case *AnnouncementItem:
+			valid = item.Judul != "" || item.ItemContent() != ""
+		case *NotificationItem:
+			valid = item.IDNotifikasi != ""
+		}
+		if !valid {
+			return nil, fmt.Errorf("unexpected %s response schema at item %d", label, i)
+		}
 	}
 	return items, nil
 }

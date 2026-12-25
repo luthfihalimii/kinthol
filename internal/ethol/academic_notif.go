@@ -81,7 +81,7 @@ func (am *AcademicManager) fetchUnreadNotifications(ctx context.Context) ([]Noti
 		_ = respCheck.Body.Close()
 	}()
 
-	if respCheck.StatusCode == http.StatusUnauthorized {
+	if respCheck.StatusCode == http.StatusUnauthorized || respCheck.StatusCode == http.StatusForbidden {
 		return nil, ErrUnauthorized
 	}
 	if respCheck.StatusCode != http.StatusOK {
@@ -296,6 +296,8 @@ func (am *AcademicManager) StartNotificationPoller(
 		interval = 30 * time.Second
 	}
 
+	failures := 0
+	alerted := false
 	poll := func() {
 		pollCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
@@ -317,16 +319,33 @@ func (am *AcademicManager) StartNotificationPoller(
 			}
 		}
 		if err == nil {
+			failures = 0
 			am.lastPoll.Store(time.Now().Unix())
 		} else if !errors.Is(err, context.Canceled) {
+			failures++
 			slog.Warn("Notification poller cycle failed", "error", err)
+		}
+		if am.OnPollHealth != nil && ctx.Err() == nil && ((!alerted && failures >= 3) || (alerted && err == nil)) {
+			message := "⚠️ Pemeriksaan notifikasi ETHOL gagal berulang kali. Notifikasi mungkin terlambat."
+			if alerted {
+				message = "✅ Pemeriksaan notifikasi ETHOL pulih."
+			}
+			if sendErr := am.OnPollHealth(ctx, message); sendErr == nil {
+				alerted = !alerted
+			} else {
+				slog.Warn("Poll health alert failed", "error", sendErr)
+			}
 		}
 	}
 
 	poll()
 
 	for {
-		timer := time.NewTimer(calculatePollerInterval(interval))
+		delay := interval
+		if failures >= 3 {
+			delay = max(interval, time.Minute)
+		}
+		timer := time.NewTimer(calculatePollerInterval(delay))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

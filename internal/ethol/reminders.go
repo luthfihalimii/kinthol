@@ -134,17 +134,20 @@ func (re *ReminderEngine) CheckOnce(ctx context.Context) int {
 		}
 	}
 
+	var session sessionRefresher
+	if re.auth != nil {
+		session = re.auth
+	}
+	courses, err := withAuthRetry(ctx, session, func() ([]Course, error) { return re.courses.GetCourses(ctx) })
+	if err != nil {
+		slog.Warn("Reminder check skipped: courses unavailable", "error", err)
+		return 0
+	}
 	tahun, semester, err := re.courses.ActivePeriod(ctx)
 	if err != nil {
 		slog.Warn("Reminder check skipped: active period unavailable", "error", err)
 		return 0
 	}
-	courses, err := re.courses.GetCourses(ctx)
-	if err != nil {
-		slog.Warn("Reminder check skipped: courses unavailable", "error", err)
-		return 0
-	}
-
 	settings := re.Settings()
 	if !settings.Enabled {
 		return 0

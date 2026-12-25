@@ -2,6 +2,7 @@ package ethol
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 )
@@ -83,32 +84,31 @@ func (am *AcademicManager) FormatMaterialsText(ctx context.Context, courses []Co
 		wg        sync.WaitGroup
 	)
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		materials, errMat = am.GetCourseMaterials(ctx, courses)
-		if errMat != nil {
-			cancel()
-		}
+
 	}()
 	go func() {
 		defer wg.Done()
 		videos, errVid = am.GetCourseVideos(ctx, courses)
-		if errVid != nil {
-			cancel()
-		}
+
 	}()
 	wg.Wait()
 
+	if errors.Is(errMat, ErrUnauthorized) || errors.Is(errVid, ErrUnauthorized) {
+		return "", ErrUnauthorized
+	}
+	if errMat != nil && errVid != nil {
+		return "", errors.Join(errMat, errVid)
+	}
+	text := formatMaterialsText(materials, videos, courses)
 	if errMat != nil {
-		return "", errMat
+		text += "\n⚠️ Materi belum dapat dimuat."
 	}
 	if errVid != nil {
-		return "", errVid
+		text += "\n⚠️ Video belum dapat dimuat."
 	}
-
-	return formatMaterialsText(materials, videos, courses), nil
+	return text, nil
 }

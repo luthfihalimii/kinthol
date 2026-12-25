@@ -117,3 +117,9 @@ The software uses standard Go concurrency primitives:
 Schedule, task, material, video, exam and announcement requests share a TTL cache per resource. Concurrent misses for the same endpoint wait for the current fetch. Each waiter can cancel independently. A failed fetch leaves the cache empty and a waiter may retry. Course data uses both the course number and schema. The attendance cache has a generation counter so an in-flight fetch cannot repopulate it after a successful submission invalidates it.
 
 Manual and scheduled scans share one locked execution path. Status counts each completed attempt once. Partial failures increment both the failure and partial counters. The state manager reuses sorted attendance keys until an addition or expiry and encodes the records map under the write lock, preserving rollback on save failures. Legacy entries without metadata may appear as key-only records in the next JSON snapshot.
+
+### Academic API failures
+
+The academic list cache validates key fields before accepting new data. Three failed loads for the same URL pause further attempts for one minute. A single in-flight request tests recovery. Cancellations and authorization failures do not open the circuit. Session-aware callers refresh and retry once. Materials and videos can be displayed independently with an explicit warning for the unavailable part.
+
+After three failed notification polls, ETHOLD attempts one outage message and backs off to at least a one-minute base interval with jitter. A successful poll triggers a recovery message if the outage alert was delivered. This is independent of automatic attendance.
