@@ -149,7 +149,7 @@ See [`docs/telegram-commands.md`](docs/telegram-commands.md) for full documentat
 
 ## Running with Docker (Recommended)
 
-Pre-built multi-architecture (`linux/amd64`, `linux/arm64`) container images are published on GitHub Container Registry (`ghcr.io/repinger/ethold:latest`) and DockerHub (`repinger/ethold:latest`).
+CI publishes Linux AMD64 and ARM64 images to GitHub Container Registry. The `main` branch uses `ghcr.io/luthfihalimii/kinthol:dev`. Stable releases also use the `latest` tag. Docker Hub publishing requires both `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` repository secrets.
 
 ### Running with Docker
 
@@ -161,7 +161,7 @@ docker run -d \
   --restart unless-stopped \
   --env-file .env \
   -v ethold_state:/app/data \
-  ghcr.io/repinger/ethold:latest
+  ghcr.io/luthfihalimii/kinthol:dev
 ```
 
 Alternatively, configure inline for specific setups:
@@ -178,7 +178,7 @@ docker run -d \
   -e ETHOL_PASSWORD=your_password \
   -e ETHOL_AUTO_PRESENCE=true \
   -v ethold_state:/app/data \
-  ghcr.io/repinger/ethold:latest
+  ghcr.io/luthfihalimii/kinthol:dev
 ```
 
 #### 2. With Telegram (Direct Chat / Group — No Topics)
@@ -195,7 +195,7 @@ docker run -d \
   -e TELEGRAM_TOKEN=your_bot_token \
   -e TELEGRAM_CHAT_ID=your_chat_id \
   -v ethold_state:/app/data \
-  ghcr.io/repinger/ethold:latest
+  ghcr.io/luthfihalimii/kinthol:dev
 ```
 
 #### 3. With Telegram Forum Supergroup (Topic Threads)
@@ -214,7 +214,7 @@ docker run -d \
   -e TELEGRAM_COMMAND_THREAD_ID=2 \
   -e TELEGRAM_NOTIF_THREAD_ID=4 \
   -v ethold_state:/app/data \
-  ghcr.io/repinger/ethold:latest
+  ghcr.io/luthfihalimii/kinthol:dev
 ```
 
 #### 4. Academic-Only Mode (No Auto-Presence)
@@ -230,7 +230,7 @@ docker run -d \
   -e TELEGRAM_TOKEN=your_bot_token \
   -e TELEGRAM_CHAT_ID=your_chat_id \
   -v ethold_state:/app/data \
-  ghcr.io/repinger/ethold:latest
+  ghcr.io/luthfihalimii/kinthol:dev
 ```
 
 ### Docker Compose
@@ -240,7 +240,7 @@ Example `docker-compose.yml`:
 ```yaml
 services:
   ethold:
-    image: ghcr.io/repinger/ethold:latest # or build: . to compile from source
+    image: ghcr.io/luthfihalimii/kinthol:dev # or build: . to compile from source
     container_name: ethold
     restart: unless-stopped
     env_file:
